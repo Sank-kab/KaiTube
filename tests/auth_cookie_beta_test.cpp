@@ -41,10 +41,43 @@ int main() {
  // Simulate interruption after moving the old session to backup.
  assert(std::rename(default_auth_session_path().c_str(), (default_auth_session_path()+".bak").c_str())==0);
  assert(store.reload(&err) && store.load(&err));assert(store.session().sapisid=="first");
+ // Verify SAPISIDHASH / SAPISID1PHASH / SAPISID3PHASH + OpenSSL EVP SHA1 digest.
+ assert(sha1_hex("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d");
+ assert(build_sapisid_hash_scheme("SAPISIDHASH", "1700000000", "secret", "https://www.youtube.com") ==
+        "SAPISIDHASH 1700000000_" + sha1_hex("1700000000 secret https://www.youtube.com"));
+ assert(store.update_from_cookie_header(
+     "SAPISID=sap0; __Secure-1PAPISID=sap1p; __Secure-3PAPISID=sap3p", "test-multi", &err));
+ {
+     auto headers = store.build_youtube_headers("https://www.youtube.com", "https://www.youtube.com/", &err);
+     assert(err.empty());
+     std::string auth;
+     for (const auto& h : headers) if (h.name == "Authorization") auth = h.value;
+     assert(auth.find("SAPISIDHASH ") != std::string::npos);
+     assert(auth.find("SAPISID1PHASH ") != std::string::npos);
+     assert(auth.find("SAPISID3PHASH ") != std::string::npos);
+     // Extract shared timestamp from SAPISIDHASH <ts>_<hash> and verify exact EVP SHA1 hashes.
+     const size_t ts_start = auth.find("SAPISIDHASH ") + 12;
+     const size_t ts_end = auth.find('_', ts_start);
+     assert(ts_end != std::string::npos);
+     const std::string ts = auth.substr(ts_start, ts_end - ts_start);
+     assert(auth.find("SAPISIDHASH " + ts + "_" + sha1_hex(ts + " sap0 https://www.youtube.com")) != std::string::npos);
+     assert(auth.find("SAPISID1PHASH " + ts + "_" + sha1_hex(ts + " sap1p https://www.youtube.com")) != std::string::npos);
+     assert(auth.find("SAPISID3PHASH " + ts + "_" + sha1_hex(ts + " sap3p https://www.youtube.com")) != std::string::npos);
+ }
+ assert(store.update_from_cookie_header("__Secure-3PAPISID=only3p", "test-3p", &err));
+ {
+     auto headers = store.build_youtube_headers("https://www.youtube.com", "https://www.youtube.com/", &err);
+     assert(err.empty());
+     std::string auth;
+     for (const auto& h : headers) if (h.name == "Authorization") auth = h.value;
+     assert(auth.find("SAPISIDHASH ") != std::string::npos);
+     assert(auth.find("SAPISID1PHASH ") == std::string::npos);
+     assert(auth.find("SAPISID3PHASH ") != std::string::npos);
+ }
  assert(store.clear(&err));assert(!store.has_session());
  assert(!std::filesystem::exists(default_auth_session_path()));
  assert(!std::filesystem::exists(default_auth_session_path()+".bak"));
  assert(store.reload(&err) && store.load(&err) && !store.has_session());
  std::filesystem::current_path(dir.parent_path());std::filesystem::remove_all(dir);
- puts("Cookie import, domain filtering, header validation, save rollback, reload and logout passed");
+ puts("Cookie import, SAPISIDHASH/1P/3P EVP SHA1, domain filtering, rollback, reload and logout passed");
 }

@@ -2,6 +2,8 @@
 #include "tab/subscriptions_tab.hpp"
 #include "activity/google_login.hpp"
 
+#include <unordered_set>
+
 #include "activity/stream_detail_activity.hpp"
 #include "newpipe/auth_store.hpp"
 #include "newpipe/i18n.hpp"
@@ -15,18 +17,20 @@
 namespace {
 constexpr size_t kGridColumns = 3;
 std::vector<newpipe::StreamItem> cached_items;
-bool cached_cloud=false,cached_favorites=false;
+std::string cached_continuation;
+std::string cached_feed_title;
+uint64_t cached_epoch = 0;
 }
 
 SubscriptionsTab::SubscriptionsTab() : service_() {
   this->inflateFromXMLRes("xml/tabs/subscriptions.xml");
   newpipe::log_line("subscriptions: construct");
-  brls::delay(700, [this, life = life_]() {
+  brls::delay(50, [this, life = life_]() {
     if (life->alive)
       interactionReady_.store(true);
   });
 
-  this->refresh();
+  this->refresh(false);
 }
 
 void SubscriptionsTab::onCreate() {
@@ -35,7 +39,7 @@ void SubscriptionsTab::onCreate() {
   this->registerTabAction(newpipe::tr("common/refresh"),
                           brls::ControllerButton::BUTTON_X,
                           [this](brls::View *) {
-                            this->refresh();
+                            this->refresh(true);
                             return true;
                           });
   this->registerTabAction(newpipe::tr("subscriptions/session_action"),
@@ -50,12 +54,33 @@ bool SubscriptionsTab::allowInitialInput() const {
   return interactionReady_.load();
 }
 
-void SubscriptionsTab::refresh() {
-  if(newpipe::restore_video_focus && !newpipe::restore_activity && newpipe::ui_tab==2 && !cached_items.empty()) {
-    items_=cached_items;interactionReady_=true;buildGrid();
-    if(spinner)spinner->setVisibility(brls::Visibility::GONE);return;
+void SubscriptionsTab::refresh(bool forceRefresh) {
+  const uint64_t current_epoch = newpipe::ui_cache_epoch.load();
+  if (forceRefresh) {
+    newpipe::restore_video_focus = false;
+    cached_items.clear();
+    cached_continuation.clear();
+    newpipe::log_line("subscriptions: explicit refresh, requesting fresh feed");
   }
-  newpipe::log_line("subscriptions: refresh");
+  if (!forceRefresh && newpipe::restore_video_focus && !newpipe::restore_activity &&
+      newpipe::ui_tab == 2 && cached_epoch == current_epoch && !cached_items.empty()) {
+    items_ = cached_items;
+    continuationToken_ = cached_continuation;
+    feedTitle_ = cached_feed_title;
+    loadingMore_ = false;
+    interactionReady_ = true;
+    if (this->statusLabel && !feedTitle_.empty()) {
+      this->statusLabel->setText(
+          newpipe::tr("common/count_with_title", feedTitle_, this->items_.size()));
+    }
+    buildGrid();
+    if (spinner)
+      spinner->setVisibility(brls::Visibility::GONE);
+    return;
+  }
+  loadingMore_ = false;
+  continuationToken_.clear();
+  newpipe::logf("subscriptions: refresh force=%d", forceRefresh ? 1 : 0);
   if (this->spinner) {
     this->spinner->setVisibility(brls::Visibility::VISIBLE);
   }
@@ -88,12 +113,12 @@ void SubscriptionsTab::refresh() {
 
   newpipe::ui_job(
       life_,
-      []() {
+      [forceRefresh]() {
         newpipe::YouTubeCatalogService service;
-        auto feed = service.get_subscriptions_feed();
-        return std::make_pair(feed, service.error_message());
+        auto feed = service.get_subscriptions_feed(forceRefresh);
+        return std::make_pair(std::move(feed), service.error_message());
       },
-      [this](auto result, const std::string &exception) {
+      [this, current_epoch](auto result, const std::string &exception) {
         const auto &feed = result.first;
         const std::string request_error =
             exception.empty() ? result.second : exception;
@@ -122,6 +147,12 @@ void SubscriptionsTab::refresh() {
         }
 
         this->items_ = feed->items;
+        this->continuationToken_ = feed->continuation_token;
+        this->feedTitle_ = feed->kiosk.title;
+        cached_items = this->items_;
+        cached_continuation = this->continuationToken_;
+        cached_feed_title = this->feedTitle_;
+        cached_epoch = current_epoch;
         this->buildGrid();
 
         if (this->statusLabel) {
@@ -130,10 +161,14 @@ void SubscriptionsTab::refresh() {
                                                  this->items_.size()));
         }
         if (this->bodyLabel) {
-          const auto session = this->service_.auth_session();
+          const auto session = newpipe::AuthStore::instance().session();
           std::string session_name;
           if (!session.display_name.empty()) {
             session_name = session.display_name;
+          } else if (newpipe::AuthStore::instance().is_tv_oauth()) {
+            session_name = newpipe::ui("YouTube TV");
+          } else if (!session.source_label.empty()) {
+            session_name = session.source_label;
           } else if (!session.source_path.empty()) {
             session_name = session.source_path;
           } else {
@@ -150,57 +185,145 @@ void SubscriptionsTab::refresh() {
       });
 }
 
+void SubscriptionsTab::loadMore() {
+  if (loadingMore_ || continuationToken_.empty()) {
+    return;
+  }
+  loadingMore_ = true;
+  if (this->spinner) {
+    this->spinner->setVisibility(brls::Visibility::VISIBLE);
+  }
+  const std::string token = continuationToken_;
+  const uint64_t current_epoch = newpipe::ui_cache_epoch.load();
+  loadMoreState_.set_loading(newpipe::ui("Caricamento..."));
+
+  newpipe::ui_job(
+      life_,
+      [token]() {
+        newpipe::YouTubeCatalogService service;
+        auto feed = service.fetch_browse_continuation(token, true);
+        return std::make_pair(std::move(feed), service.error_message());
+      },
+      [this, token, current_epoch](auto result, const std::string &exception) {
+        loadingMore_ = false;
+        if (this->spinner) {
+          this->spinner->setVisibility(brls::Visibility::GONE);
+        }
+        const auto &feed = result.first;
+        const std::string err = exception.empty() ? result.second : exception;
+        if (!feed.has_value() || feed->items.empty()) {
+          continuationToken_.clear();
+          cached_continuation.clear();
+          newpipe::remove_load_more_row(this, this->gridBox, loadMoreState_);
+          newpipe::wire_grid_navigation(this->gridBox);
+          if (!err.empty()) {
+            brls::Application::notify(err);
+          }
+          return;
+        }
+
+        const size_t oldCount = items_.size();
+        std::unordered_set<std::string> seen;
+        seen.reserve(items_.size() + feed->items.size());
+        for (const auto &existing : items_) {
+          seen.insert(existing.url);
+        }
+        for (const auto &item : feed->items) {
+          if (seen.insert(item.url).second) {
+            items_.push_back(item);
+          }
+        }
+        const bool addedAny = items_.size() > oldCount;
+        continuationToken_ =
+            (!addedAny && feed->continuation_token == token) ? std::string() : feed->continuation_token;
+        cached_items = items_;
+        cached_continuation = continuationToken_;
+        cached_epoch = current_epoch;
+
+        const bool hadLoadMoreFocus =
+            newpipe::remove_load_more_row(this, this->gridBox, loadMoreState_);
+        brls::View *firstNewCard = newpipe::append_grid_cards(
+            this->gridBox, kGridColumns, oldCount, items_.size(),
+            [this](size_t idx) { return this->createCard(idx); });
+        if (!continuationToken_.empty()) {
+          newpipe::append_load_more_row(
+              this->gridBox, loadMoreState_, newpipe::ui("Carica altri"), false,
+              [this]() { this->loadMore(); });
+        }
+        newpipe::wire_grid_navigation(this->gridBox);
+        if (hadLoadMoreFocus && firstNewCard) {
+          brls::Application::giveFocus(firstNewCard);
+        }
+        if (this->statusLabel) {
+          this->statusLabel->setText(newpipe::tr(
+              "common/count_with_title",
+              feedTitle_.empty() ? newpipe::tr("app/subscriptions") : feedTitle_,
+              this->items_.size()));
+        }
+      });
+}
+
+brls::View* SubscriptionsTab::createCard(size_t idx) {
+  auto *card = new StreamCard();
+  card->setData(this->items_[idx]);
+  card->registerClickAction([this, idx](brls::View *) {
+    this->playStream(idx);
+    return true;
+  });
+  card->registerAction(newpipe::tr("common/info"),
+                       brls::ControllerButton::BUTTON_Y,
+                       [this, idx](brls::View *) {
+                         this->openStream(this->items_[idx]);
+                         return true;
+                       });
+  card->addGestureRecognizer(new brls::TapGestureRecognizer(card));
+  return card;
+}
+
 void SubscriptionsTab::buildGrid() {
-  cached_items=items_;
   if (!this->gridBox) {
     return;
   }
 
   newpipe::release_grid_focus(this, this->gridBox);
+  loadMoreState_.clear();
   this->gridBox->clearViews();
-  for (size_t i = 0; i < this->items_.size(); i += kGridColumns) {
-    auto *row = new brls::Box(brls::Axis::ROW);
-    row->setMarginBottom(18);
-
-    for (size_t j = i; j < i + kGridColumns && j < this->items_.size(); j++) {
-      auto *card = new StreamCard();
-      card->setData(this->items_[j]);
-      const size_t idx = j;
-      card->registerClickAction([this, idx](brls::View *) {
-        this->playStream(this->items_[idx]);
-        return true;
-      });
-      card->registerAction(newpipe::tr("common/info"),
-                           brls::ControllerButton::BUTTON_Y,
-                           [this, idx](brls::View *) {
-                             this->openStream(this->items_[idx]);
-                             return true;
-                           });
-      card->addGestureRecognizer(new brls::TapGestureRecognizer(card));
-      row->addView(card);
-    }
-
-    this->gridBox->addView(row);
+  newpipe::append_grid_cards(
+      this->gridBox, kGridColumns, 0, this->items_.size(),
+      [this](size_t idx) { return this->createCard(idx); });
+  if (!continuationToken_.empty()) {
+    newpipe::append_load_more_row(
+        this->gridBox,
+        loadMoreState_,
+        loadingMore_ ? newpipe::ui("Caricamento...") : newpipe::ui("Carica altri"),
+        loadingMore_,
+        [this]() { this->loadMore(); });
   }
   newpipe::wire_grid_navigation(gridBox);
-  if(newpipe::restore_video_focus && !newpipe::restore_activity && newpipe::ui_tab==2) {
-    for(auto* rowView:gridBox->getChildren()) {
-      auto* row=dynamic_cast<brls::Box*>(rowView); if(!row)continue;
-      for(auto* cardView:row->getChildren()) {
-        auto* card=dynamic_cast<StreamCard*>(cardView);
-        if(card && card->video_url_==newpipe::focused_video) {
-          newpipe::restore_video_focus=false;
-          brls::delay(100,[this,life=life_,generation=life_->generation.load(),card]{if(life->alive && life->generation==generation)brls::Application::giveFocus(card);});
+  if (newpipe::restore_video_focus && !newpipe::restore_activity && newpipe::ui_tab == 2) {
+    for (auto *rowView : gridBox->getChildren()) {
+      auto *row = dynamic_cast<brls::Box *>(rowView);
+      if (!row)
+        continue;
+      for (auto *cardView : row->getChildren()) {
+        auto *card = dynamic_cast<StreamCard *>(cardView);
+        if (card && card->video_url_ == newpipe::focused_video) {
+          newpipe::restore_video_focus = false;
+          brls::delay(16, [this, life = life_, generation = life_->generation.load(), card] {
+            if (life->alive && life->generation == generation)
+              brls::Application::giveFocus(card);
+          });
           return;
         }
       }
     }
   }
-
 }
 
 void SubscriptionsTab::clearGrid() {
   this->items_.clear();
+  this->continuationToken_.clear();
+  loadMoreState_.clear();
   if (this->gridBox) {
     newpipe::release_grid_focus(this, this->gridBox);
     this->gridBox->clearViews();
@@ -215,38 +338,22 @@ void SubscriptionsTab::showSignedOutState() {
   }
   if (this->bodyLabel) {
     const std::string body =
-        newpipe::ui("Collega Google con un codice sul telefono per vedere i nuovi video delle tue iscrizioni. Premi R per accedere.");
+        newpipe::ui("Accedi a YouTube con QR/codice (o importa i cookie dalla SD) per vedere i nuovi video delle tue iscrizioni. Premi R per accedere.");
     this->bodyLabel->setText(body);
   }
 }
 
-void SubscriptionsTab::openSessionDialog() { show_google_login(); }
-
-void SubscriptionsTab::handleManualCookieInput(const std::string &text) {
-  if (text.empty()) {
-    brls::Application::notify(
-        newpipe::tr("subscriptions/session_dialog/empty_input"));
-    return;
-  }
-
-  std::string error;
-  if (this->service_.update_auth_session_from_cookie(text, "manual input",
-                                                     &error)) {
-    brls::Application::notify(
-        newpipe::tr("subscriptions/session_dialog/save_cookie_done"));
-  } else {
-    brls::Application::notify(
-        error.empty()
-            ? newpipe::tr("subscriptions/session_dialog/save_cookie_failed")
-            : error);
-  }
-  this->refresh();
+void SubscriptionsTab::openSessionDialog() {
+  show_google_login(false, []() {
+    newpipe::ui_tab = 2;
+  });
 }
 
-void SubscriptionsTab::playStream(const newpipe::StreamItem &item) {
-  if (!allowInitialInput()) {
+void SubscriptionsTab::playStream(size_t index) {
+  if (!allowInitialInput() || index >= this->items_.size()) {
     return;
   }
+  const auto &item = this->items_[index];
   newpipe::logf("subscriptions: playStream url=%s", item.url.c_str());
   const std::optional<newpipe::StreamDetail> detail;
   const auto request = newpipe::build_playback_request(item, detail);
@@ -258,7 +365,8 @@ void SubscriptionsTab::playStream(const newpipe::StreamItem &item) {
   std::string ignored_error;
   newpipe::LibraryStore::instance().add_history(
       detail.has_value() ? detail->item : item, &ignored_error);
-  newpipe::restore_activity={};
+  newpipe::restore_activity = {};
+  newpipe::set_autoplay_queue(this->items_, index + 1);
   newpipe::request_playback(*request);
 }
 

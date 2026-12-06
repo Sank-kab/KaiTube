@@ -301,10 +301,10 @@ index 0dc24f82f8..21ffcd3384 100644
  #endif
          break;
      case AV_PIX_FMT_YUV444P:
-@@ -708,6 +715,7 @@ static int hls_slice_header(SliceHeader *sh, const HEVCContext *s, GetBitContext
+@@ -710,6 +710,7 @@ static int hls_slice_header(SliceHeader *sh, const HEVCContext *s, GetBitContext
      const HEVCVPS *vps;
-     unsigned pps_id, layer_idx;
-     int i, ret;
+     unsigned pps_id;
+     int i, ret, layer_idx;
 +    int nvidia_skip_len_start;
  
      // Coded parameters

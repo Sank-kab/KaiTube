@@ -5,56 +5,176 @@
         width="100%"
         height="100%"
         axis="column"
-        paddingTop="20"
-        paddingLeft="20"
-        paddingRight="20">
+        paddingTop="24"
+        paddingLeft="28"
+        paddingRight="28"
+        paddingBottom="18"
+        backgroundColor="#0A0F1A">
 
-        <brls:Label
-            id="detail/title"
+        <brls:Box
             width="auto"
             height="auto"
-            text="@i18n/detail/default_title"
-            fontSize="24"
-            textColor="#FFFFFF"
-            marginBottom="8" />
+            axis="row"
+            alignItems="stretch"
+            clipsToBounds="true"
+            paddingTop="18"
+            paddingBottom="18"
+            paddingLeft="18"
+            paddingRight="18"
+            marginBottom="14"
+            cornerRadius="16"
+            backgroundColor="#141B29"
+            borderColor="#222E44"
+            borderThickness="1">
 
-        <brls:Label
-            id="detail/meta"
-            width="auto"
-            height="auto"
-            text=""
-            fontSize="16"
-            textColor="#D0D0D0"
-            marginBottom="8" />
+            <brls:Box
+                width="336"
+                height="189"
+                shrink="0"
+                cornerRadius="10"
+                clipsToBounds="true"
+                backgroundColor="#0A0F1A"
+                marginRight="20">
+                <brls:Image
+                    id="detail/thumbnail"
+                    width="100%"
+                    height="100%"
+                    scalingType="fill"
+                    cornerRadius="10" />
+            </brls:Box>
 
-        <brls:Label
-            id="detail/status"
-            width="auto"
-            height="auto"
-            text="@i18n/detail/status_play"
-            fontSize="16"
-            textColor="#B0B0B0"
-            marginBottom="10" />
+            <brls:Box
+                width="auto"
+                height="auto"
+                grow="1.0"
+                shrink="1.0"
+                axis="column"
+                clipsToBounds="true"
+                justifyContent="spaceBetween">
+
+                <brls:Box width="auto" height="auto" axis="column" clipsToBounds="true">
+                    <brls:Label
+                        id="detail/title"
+                        width="auto"
+                        height="auto"
+                        text="@i18n/detail/default_title"
+                        fontSize="22"
+                        lineHeight="1.25"
+                        textColor="#F5F7FC"
+                        marginBottom="8" />
+
+                    <brls:Label
+                        id="detail/meta"
+                        width="auto"
+                        height="auto"
+                        text=""
+                        fontSize="15"
+                        textColor="#9AA8C2"
+                        marginBottom="8" />
+
+                    <brls:Label
+                        id="detail/status"
+                        width="auto"
+                        height="auto"
+                        text="@i18n/detail/status_play"
+                        fontSize="13"
+                        singleLine="true"
+                        textColor="#7B8BA6" />
+                </brls:Box>
+
+                <brls:Box
+                    width="auto"
+                    height="auto"
+                    axis="row"
+                    alignItems="center"
+                    clipsToBounds="true"
+                    marginTop="12">
+                    <brls:Button
+                        id="detail/btn_play"
+                        style="primary"
+                        text="@i18n/detail/play_action"
+                        fontSize="16"
+                        singleLine="true"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        height="40"
+                        marginRight="8" />
+                    <brls:Button
+                        id="detail/btn_channel"
+                        style="default"
+                        text="@i18n/detail/channel_action"
+                        fontSize="16"
+                        singleLine="true"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        height="40"
+                        marginRight="8" />
+                    <brls:Button
+                        id="detail/btn_related"
+                        style="default"
+                        text="@i18n/detail/related_action"
+                        fontSize="16"
+                        singleLine="true"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        height="40"
+                        marginRight="8" />
+                    <brls:Button
+                        id="detail/btn_comments"
+                        style="default"
+                        text="@i18n/detail/comments_action"
+                        fontSize="16"
+                        singleLine="true"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        height="40"
+                        marginRight="8" />
+                    <brls:Button
+                        id="detail/btn_favorite"
+                        style="bordered"
+                        text="@i18n/detail/favorite_action"
+                        fontSize="16"
+                        singleLine="true"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        height="40" />
+                </brls:Box>
+            </brls:Box>
+        </brls:Box>
 
         <brls:ProgressSpinner
             id="detail/spinner"
             width="auto"
-            height="80"
+            height="56"
             visibility="gone" />
 
-        <brls:ScrollingFrame scrollingBehavior="centered"
+        <brls:Box
             width="auto"
-            grow="1.0">
+            grow="1.0"
+            axis="column"
+            paddingTop="16"
+            paddingBottom="16"
+            paddingLeft="20"
+            paddingRight="20"
+            cornerRadius="14"
+            backgroundColor="#111826"
+            borderColor="#1E2940"
+            borderThickness="1">
 
-            <brls:Label
-                id="detail/body"
+            <brls:ScrollingFrame scrollingBehavior="centered"
                 width="auto"
-                height="auto"
-                lineHeight="1.55"
-                text=""
-                fontSize="18"
-                textColor="#F2F2F2" />
+                grow="1.0">
 
-        </brls:ScrollingFrame>
+                <brls:Label
+                    id="detail/body"
+                    width="auto"
+                    height="auto"
+                    lineHeight="1.55"
+                    text=""
+                    fontSize="17"
+                    textColor="#E2E8F5" />
+
+            </brls:ScrollingFrame>
+        </brls:Box>
     </brls:Box>
 </brls:AppletFrame>

@@ -25,7 +25,7 @@
   },
   "common": {
     "close": "Chiudi",
-    "info": "Informazioni",
+    "info": "Info",
     "none": "Nessuno",
     "refresh": "Aggiorna",
     "service_init_failed": "Avvio del servizio non riuscito: {}",
@@ -69,8 +69,8 @@
       "saved": "Collegato\n{}",
       "signed_out": "Non collegato\n{}"
     },
-    "session_load_failed_body": "Impossibile caricare l'account",
-    "feed_load_failed_body": "Impossibile caricare le iscrizioni",
+    "session_load_failed_body": "Premi R per accedere di nuovo con YouTube TV (QR / codice) o importare il file dalla SD.",
+    "feed_load_failed_body": "Una sessione è salvata, ma YouTube non ha restituito il feed.\nPremi R per accedere di nuovo con YouTube TV (QR / codice) o re-importare il file.",
     "signed_out_body": "Accesso richiesto\n{}"
   },
   "library": {
@@ -94,7 +94,7 @@
       "save_failed": "Salvataggio lingua non riuscito",
       "saved": "Lingua applicata",
       "options": {
-        "auto": "Lingua della console",
+        "auto": "Sistema",
         "korean": "Coreano",
         "english": "Inglese"
       }
@@ -104,7 +104,9 @@
       "save_failed": "Salvataggio qualità non riuscito",
       "saved": "Qualità salvata",
       "options": {
-        "best": "Automatica (TV 1080p / portatile 720p)",
+        "best": "Auto (1080p / 4K)",
+        "uhd_2160": "4K (2160p)",
+        "hd_1440": "1440p",
         "hd_1080": "1080p",
         "hd_720": "720p",
         "low_320": "360p"
@@ -120,7 +122,7 @@
       "save_failed": "Salvataggio categoria non riuscito",
       "saved": "Si applica al prossimo aggiornamento della Home",
       "options": {
-        "recommended": "Consigliati pubblici",
+        "recommended": "Consigliati",
         "live": "Dirette",
         "music": "Musica",
         "gaming": "Videogiochi"
@@ -133,7 +135,7 @@
       "disabled": "Video brevi visibili"
     },
     "session": {
-      "title": "Cookie YouTube",
+      "title": "Account YouTube",
       "load_failed": "Caricamento account non riuscito",
       "saved": "Collegato",
       "signed_out": "Non collegato",
@@ -146,10 +148,41 @@
     },
     "storage": {
       "title": "Archiviazione",
-      "detail": "Impostazioni, account e raccolta",
+      "detail": "Percorsi dati",
       "dialog": {
         "body": "Impostazioni:\n{}\n\nAccount Google:\n{}\n\nConfigurazione Google:\n{}\n\nRaccolta:\n{}"
       }
+    },
+    "reset_title": "Ripristina default",
+    "reset_confirm": "Ripristinare tutte le impostazioni ai valori predefiniti?",
+    "sections": {
+      "general": "Generali",
+      "playback": "Riproduzione",
+      "account": "Account",
+      "advanced": "Avanzate"
+    },
+    "playback_speed": {
+      "title": "Velocità video",
+      "save_failed": "Impossibile salvare la velocità di riproduzione",
+      "saved": "Velocità di riproduzione salvata"
+    },
+    "sponsorblock": {
+      "title": "SponsorBlock",
+      "save_failed": "Impossibile salvare l'impostazione SponsorBlock",
+      "enabled": "SponsorBlock attivato",
+      "disabled": "SponsorBlock disattivato"
+    },
+    "autoplay": {
+      "title": "Autoplay",
+      "save_failed": "Impossibile salvare l'impostazione Autoplay",
+      "enabled": "Autoplay attivato",
+      "disabled": "Autoplay disattivato"
+    },
+    "debug_logging": {
+      "title": "Log di debug (SD)",
+      "save_failed": "Impossibile salvare il log di debug",
+      "enabled": "Log di debug attivato",
+      "disabled": "Log di debug disattivato"
     }
   },
   "detail": {
@@ -158,7 +191,7 @@
     "related_action": "Correlati",
     "more_action": "Altro",
     "favorite_action": "Salva",
-    "unfavorite_action": "Rimuovi dai preferiti",
+    "unfavorite_action": "Rimuovi",
     "default_title": "Dettagli video",
     "no_description": "Nessuna descrizione disponibile.",
     "status_play": "A Riproduci",

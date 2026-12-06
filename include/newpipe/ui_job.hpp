@@ -1,12 +1,12 @@
-#include "newpipe/ui_text.hpp"
 #pragma once
 #include <atomic>
-#include "newpipe/http_client.hpp"
-#include <borealis.hpp>
 #include <memory>
-#include "newpipe/log.hpp"
 #include <type_traits>
 #include <utility>
+#include <borealis.hpp>
+#include "newpipe/http_client.hpp"
+#include "newpipe/log.hpp"
+#include "newpipe/ui_text.hpp"
 namespace newpipe {
 struct UiLifetime {
   std::atomic_bool alive{true};
@@ -18,7 +18,11 @@ void ui_job(std::shared_ptr<UiLifetime> life, Work work, Done done) {
   brls::async([life, generation, work = std::move(work),
                done = std::move(done)]() mutable {
     HttpCancelScope cancellation(&ui_requests_cancel);
-    if (!life->alive || ui_requests_cancel.load())
+    if (ui_requests_cancel.load()) {
+      cleanup_thread_http_client();
+      return;
+    }
+    if (!life->alive)
       return;
     using Value = std::invoke_result_t<Work>;
     Value value{};
@@ -32,9 +36,15 @@ void ui_job(std::shared_ptr<UiLifetime> life, Work work, Done done) {
     } catch (...) {
       error = newpipe::ui("Caricamento non riuscito");
     }
+    if (ui_requests_cancel.load()) {
+      cleanup_thread_http_client();
+      return;
+    }
+    if (!life->alive)
+      return;
     brls::sync([life, generation, value = std::move(value), error,
                 done = std::move(done)]() mutable {
-      if (life->alive && life->generation == generation)
+      if (life->alive && !ui_requests_cancel.load() && life->generation == generation)
         { logf("ui_job: apply begin generation=%u",generation); done(std::move(value), error); logf("ui_job: apply end generation=%u",generation); }
     });
   });

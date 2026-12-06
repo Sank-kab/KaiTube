@@ -1,11 +1,38 @@
-FROM devkitpro/devkita64:20260219
-RUN apt-get update && apt-get install -y --no-install-recommends meson ninja-build cmake g++ curl patch ca-certificates python3 && rm -rf /var/lib/apt/lists/*
-RUN dkp-pacman -Syu --noconfirm && dkp-pacman -S --needed --noconfirm switch-dev switch-cmake switch-pkg-config dkp-toolchain-vars switch-zlib switch-bzip2 switch-mbedtls switch-sdl2 switch-curl switch-mesa switch-freetype
-COPY sdk/ounce-devkit-20261114.tar.xz sdk/SDK.sha256 /tmp/
-RUN cd /tmp && sha256sum -c SDK.sha256 && tar -xJf ounce-devkit-20261114.tar.xz -C /opt/devkitpro && rm ounce-devkit-20261114.tar.xz SDK.sha256
+FROM docker.io/devkitpro/devkita64:20260219
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends cmake g++ curl patch ca-certificates python3 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Upgrade devkitA64 (r30 / GCC 16.1) and install required Switch portlibs.
+RUN dkp-pacman -Syu --noconfirm && \
+    dkp-pacman -S --needed --noconfirm \
+      devkitA64 switch-dev switch-cmake switch-pkg-config dkp-toolchain-vars \
+      switch-zlib switch-bzip2 switch-mbedtls switch-sdl2 switch-curl \
+      switch-mesa switch-freetype switch-dav1d switch-libwebp && \
+    /opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc --version | head -n 1
+
+# Install Switch 2 SDK (libounce, ouncevk, libkaihen) from the official [ounce] pacman repo.
+RUN set -eu; \
+    REPO_URL="https://pkg.ouncebrew.org"; \
+    SIGNING_KEY="DFEAE7FA965D1E6C0D41D4D75DB9FDBFA4A4DE29"; \
+    work="$(mktemp -d)"; \
+    curl -fsSL -o "$work/ounce.gpg" "$REPO_URL/ounce.gpg"; \
+    dkp-pacman-key --add "$work/ounce.gpg"; \
+    dkp-pacman-key --lsign-key "$SIGNING_KEY"; \
+    rm -rf "$work"; \
+    if ! grep -q '^\[ounce\]' /opt/devkitpro/pacman/etc/pacman.conf; then \
+      printf '\n[ounce]\nServer = %s\n' "$REPO_URL" >> /opt/devkitpro/pacman/etc/pacman.conf; \
+    fi; \
+    dkp-pacman -Sy --needed --noconfirm \
+      --overwrite '/opt/devkitpro/libounce/*' \
+      --overwrite '/opt/devkitpro/portlibs/switch2/*' \
+      --overwrite '/opt/devkitpro/switch2vars.sh' \
+      libounce ouncevk libkaihen; \
+    dkp-pacman -Q devkitA64 libounce ouncevk libkaihen
+
 COPY vendor/switch-portlibs /build-support/portlibs
-RUN bash /build-support/portlibs/build_custom_portlibs.sh --skip-app --skip-mpv
-COPY scripts/switch2.ini /build-support/switch2.ini
-RUN bash /build-support/portlibs/build_custom_portlibs.sh --skip-app --skip-ffmpeg && rm -rf /tmp/custom-portlibs-build
+RUN bash /build-support/portlibs/build_custom_portlibs.sh && rm -rf /tmp/custom-portlibs-build
+
 ENV DEVKITPRO=/opt/devkitpro
 WORKDIR /work

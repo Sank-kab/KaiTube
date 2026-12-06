@@ -1,13 +1,36 @@
-# KaiTube v0.0.2-beta — Home Refresh Fix
+# KaiTube v1.0.0
 
-- Fixed explicit Home refresh after returning from a video: X requests a fresh feed instead of restoring the previous grid.
-- Fixed category changes reusing the restored Home grid.
-- Kept the existing grid/focus restoration when returning from the player.
-- Updated the cookie guide with the private-window / robots.txt export procedure and closing the window without logging out.
-- Version shown in hbmenu and output filename updated to beta0.0.2.
+Major release upgrading the Switch 2 SDK, toolchain, native video player, in-app YouTube TV login, thumbnail reliability, clean hbmenu exit, UI design, responsiveness, and localization.
 
-YouTube may still return the same recommendations even after a successful refresh.
+## SDK, Toolchain & Dependencies
+- Migrated from the pinned `20261114` tarball to the official **`[ounce]` pacman repository** (`https://pkg.ouncebrew.org`): **`libounce 20261127-1`**, **`ouncevk 20261123.1-1`** (includes critical GPU memory retirement & swapchain teardown fixes), **`libkaihen 20261201.1-1`**, and **`devkitA64 r30-1` (GCC 16.1)**. Static linking (`-DOUNCE_SHARED=OFF`) remains the default for safe compatibility across kaiHEN versions.
+- **Removed dead `libmpv` completely** (portlib, Meson build, CMake linkage, and ~1,500 lines of unused code in `switch_player.cpp`), reducing `KaiTube-1.0.0.nro` by ~2.1 MB compared to `beta0.0.2`.
+- Upgraded **FFmpeg to 7.1.6** with Horizon OS patches, larger TLS/HTTP proxy URL buffers, and linked **`switch-dav1d 1.5.0`** + **`switch-libwebp 1.0.2`** (`KAITUBE_HAS_WEBP=1`).
+- Upgraded vendored dependencies: **nlohmann/json 3.12.0**, **cpp-httplib 0.70.0**, **QuickJS-ng 0.18.0**, and **Mozilla CA bundle (`cacert.pem`, Dec 2026)**.
 
-Built with ounce-devkit 20261114; requires compatible KaiHEN on Nintendo Switch 2. Copy KaiTube-beta0.0.2.nro to /switch/. Keep decoder mode on Automatic for HD playback. See docs/COOKIES.md for account setup. Existing working sessions retain their paths and do not require reimporting for this update.
+## In-App YouTube TV OAuth Login & Account Support
+- Added **Direct In-App YouTube TV Login (QR / Code)** via OAuth2 Device Code flow with a native NanoVG **QR code** (`TvLoginActivity`), activation code, live background polling, race-free automatic access-token refresh, and authenticated `TVHTML5` InnerTube browsing (Home with full Refresh & `Load More` continuation pagination, History, Subscriptions, Watch Later, Liked Videos, Your Playlists).
+- **Zero hardcoded OAuth secrets**: discovers YouTube TV's public web OAuth client dynamically at runtime with optional custom `/switch/kaitube_oauth_client.json` fallback (verified by automated binary secret-hygiene check in `scripts/verify-build.py`).
+- Preserved SD cookie import (`/switch/kaitube_native_auth.txt` with post-import cleanup option and modern `SAPISIDHASH` / `SAPISID1PHASH` / `SAPISID3PHASH` headers) as a secondary login method.
 
-The developer reports successful console testing of the versioned 0.0.2 build. Static binary inspection and the uploaded checksum match; see BINARY-AUDIT.md for scope and limitations. Preserve the previous v0.0.1-beta release.
+## Switch 2 Native Player, Redesigned Settings Drawer & Speedups
+- **Redesigned 4-Row Vertical Video Settings Drawer**: sleek console-native modal with 4 rows (`Quality` in ascending `Auto → 360p → 720p → 1080p → 1440p → 4K` order, live zero-restart `Speed`, `Subtitles`, `SponsorBlock`), D-Pad/Stick `Up/Down` + `Left/Right` navigation, `A` Apply, `B/X` Close, touch hitboxes, and pending-restart indicator.
+- **Glitch-Free `0.5x`–`2.0x` Audio Pipeline**: expanded Switch 2 `AudioSink` to a 12×2048-sample coalescing wavebuf ring, canonicalized `AudioFilterPipeline` to 48 kHz stereo `flt` before `atempo` + `aformat=s16:stereo:48000` after (bypassing `atempo` at `1.0x`), and added sample-accurate `ClockSegment` tracking for gap-free live speed changes without crackle/underrun.
+- **Always-On Hardware Decoding with Silent SW Fallback**: removed the manual Software Decoder toggle from Settings and the player drawer; Switch 2 HW decoding for **H.264, VP9 (`ViddecCodec_Vp9`), and AV1 (`ViddecCodec_Av1`)** (with zero-copy pitch-linear NV12 upload) is always active by default with silent automatic fallback to 4-thread FFmpeg + `dav1d` SW decoding if needed.
+- **Auto Quality (`BEST`)**: targets **`1080p` in handheld** and **`4K (2160p)` when docked**.
+- **Faster video startup & seeking**: parallel split video+audio stream open (`std::async`), non-blocking async SponsorBlock prefetch, 180s resolved-stream cache, `TCP_NODELAY` + 64 KiB CURL buffers, persistent HTTP/HLS reconnect options, tightened non-manifest probe (`256 KiB` / `800ms`) with automatic fallback, and `96 KiB` initial bridge buffer.
+- **Polished Player HUD**: compact top-right visual volume overlay, clean quality badge (`4K`, `1080p`, `Auto`), floating seek timestamp preview pill above the timeline thumb, buffered progress bar, SponsorBlock timeline markers, and matching dark-vignette loading screens.
+- Fixed touchscreen Pause/Options/Timeline controls being overwritten by controller state (`|=` fix), unreachable Volume Down, `Plus` clean exit, automatic **fallback stream** recovery, immediate download abort (`CURLOPT_XFERINFOFUNCTION`), keep-alive TLS reuse for audio chunks, `error_` data races, `loading_screen(status)` text rendering, timed auto-hide for notices, live-stream scrubbing guard, locale-independent `atempo=` formatting, `AVFilterInOut` leak, audio PTS drift resync, `H:MM:SS` resume time formatting, and overlapping YouTube ASR subtitle cues.
+
+## Thumbnail Reliability, Clean hbmenu Exit & Modern Console UI
+- **Fixed intermittent missing thumbnails**: protocol-relative URL normalization, `ytimg` (`vi`/`vi_webp`) fallback chain (`mqdefault.jpg` → `hqdefault.jpg` → `0.jpg`), WebP-to-PNG decoding via `libwebp`, up to 2 retries with HTTP/1.1 fallback on transient CURL errors, and automatic `StreamCard` blank-thumbnail retry on focus/appear.
+- **Fixed bottom-left icon corruption after returning from a video**: reset Borealis `TextureCache` cleanly on every UI session entry/exit so bottom-left Battery/Wi-Fi widgets and SVG sidebar icons never alias newly loaded video thumbnail texture IDs.
+- **Fixed `+` → Exit return to hbmenu**: properly unbinds & deletes Borealis `SDL_GLContext` + event watch in `~SDLVideoContext()`, unhooks `applet_hook_cookie` & frees `fontLoader` in `~SwitchPlatform()`, clears queued Borealis tasks/focus on exit, aborts in-flight CURL transfers via `CURLOPT_XFERINFOFUNCTION`, closes thread-local `CURL*` handles & calls `curl_global_cleanup()` before `userAppExit()` runs `socketExit()`, and closes `abort_fd` & `ui_log` cleanly.
+- **Upgraded Sidebar & Console UI**: inline SVG sidebar icons (`resources/svg/`) with `252px` width, coral active accent pill, and conflict-free **`ZL`/`ZR`** quick tab switching (hidden from the bottom hint bar so key hints never clip), rounded `#141B29` video cards with duration and red LIVE badges, 16:9 thumbnail preview on the Stream Detail screen, cleaner top header bar with live account status + `v1.0.0`, clean `"For you"` / `"Recommended"` Home labels, fast navigation (`50ms` lockouts, immediate Home load, `16ms` focus restore, incremental `Load More` appending without grid rebuild, focusable scrollable Comments), coherent 4-section Settings (**General**, **Playback**, **Account**, **Advanced**), memory-safe Borealis `Dialog::buttonClick` + clean dropdown account picker, and 7-locale text clipping/auto-fitting across all cards, buttons, dialogs, settings cells, and the vertical player drawer.
+- **Scoped HTTP Cancellation**: isolated UI request cancellation (`HttpCancelScope`) from player stream resolution (`YouTubeResolver` / SponsorBlock / captions) while keeping instant abort on UI exit, `ImageLoader::stop()`, and app shutdown.
+- **Speed optimizations**: gzip/deflate compression, HTTP/2 over TLS, `TCP_NODELAY`, 64 KiB CURL buffers, 5-minute DNS cache, thread-local persistent `CURL*` pooling (`MAXCONNECTS=12`), 30-minute `visitorData` TTL cache, parallel `ANDROID`/`VISIONOS` stream resolution with 180s stream cache, single-request first-paint catalog loading + incremental **Load More**, 6-worker LIFO `ImageLoader` (16 MiB LRU cache), atomic `.tmp`/`.bak` SD saves, and buffered/debug-gated logging.
+- **Complete 7-Language Localization**: replaced all 42 hardcoded Korean strings, derived YouTube `hl`/`gl`/`utcOffsetMinutes` dynamically from app language, achieved 100% translation coverage across all 7 locales (`en-US`, `it`, `fr`, `de`, `es`, `pt`, `ko`), and extended `scripts/check-translations.py` to scan all C++ `ui()` and `tr()` calls.
+
+---
+
+Copy `output/KaiTube-1.0.0.nro` to `/switch/` on your SD card. See [docs/COOKIES.md](docs/COOKIES.md) for TV OAuth and SD cookie setup, and [BINARY-AUDIT.md](BINARY-AUDIT.md) for binary verification details. Existing settings and session paths are preserved.

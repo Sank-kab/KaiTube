@@ -13,6 +13,7 @@
 __pycache__/
 *kaitube_native_auth*
 *kaitube_native_session*
+*kaitube_oauth_client*
 *google-client.json
 account.json
 

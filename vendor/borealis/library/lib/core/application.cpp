@@ -817,6 +817,9 @@ void Application::exit()
     exitEvent.fire();
     Logger::info("Exiting...");
 
+    Application::currentFocus = nullptr;
+    Application::focusStack.clear();
+
     Application::clear();
 
     // Free views deletion pool
@@ -830,7 +833,10 @@ void Application::exit()
     exitDoneEvent.fire();
 
     delete Application::notificationManager;
+    Application::notificationManager = nullptr;
     delete Application::platform;
+    Application::platform = nullptr;
+    Application::inited = false;
 }
 
 void Application::setGlobalQuit(bool enabled)

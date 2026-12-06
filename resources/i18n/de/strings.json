@@ -25,7 +25,7 @@
   },
   "common": {
     "close": "Schließen",
-    "info": "Informationen",
+    "info": "Info",
     "none": "Keine",
     "refresh": "Aktualisieren",
     "service_init_failed": "Dienststart fehlgeschlagen: {}",
@@ -69,8 +69,8 @@
       "saved": "Angemeldet\n{}",
       "signed_out": "Nicht angemeldet\n{}"
     },
-    "session_load_failed_body": "Konto konnte nicht geladen werden",
-    "feed_load_failed_body": "Abos konnten nicht geladen werden",
+    "session_load_failed_body": "Drücke R, um dich erneut per YouTube TV (QR / Code) anzumelden oder eine Datei von der SD zu importieren.",
+    "feed_load_failed_body": "Eine Sitzung ist gespeichert, aber YouTube hat keinen Feed geliefert.\nDrücke R, um dich per YouTube TV (QR / Code) neu anzumelden.",
     "signed_out_body": "Anmeldung erforderlich\n{}"
   },
   "library": {
@@ -94,7 +94,7 @@
       "save_failed": "Sprache nicht gespeichert",
       "saved": "Sprache angewendet",
       "options": {
-        "auto": "Konsolensprache",
+        "auto": "System",
         "korean": "Koreanisch",
         "english": "Englisch"
       }
@@ -104,7 +104,9 @@
       "save_failed": "Qualität nicht gespeichert",
       "saved": "Qualität gespeichert",
       "options": {
-        "best": "Automatisch (TV 1080p / mobil 720p)",
+        "best": "Auto (1080p / 4K)",
+        "uhd_2160": "4K (2160p)",
+        "hd_1440": "1440p",
         "hd_1080": "1080p",
         "hd_720": "720p",
         "low_320": "360p"
@@ -120,7 +122,7 @@
       "save_failed": "Kategorie nicht gespeichert",
       "saved": "Gilt nach Aktualisierung der Startseite",
       "options": {
-        "recommended": "Öffentliche Empfehlungen",
+        "recommended": "Empfehlungen",
         "live": "Live",
         "music": "Musik",
         "gaming": "Gaming"
@@ -133,7 +135,7 @@
       "disabled": "Kurze Videos sichtbar"
     },
     "session": {
-      "title": "YouTube-Cookies",
+      "title": "YouTube-Konto",
       "load_failed": "Konto nicht geladen",
       "saved": "Angemeldet",
       "signed_out": "Nicht angemeldet",
@@ -146,19 +148,50 @@
     },
     "storage": {
       "title": "Speicher",
-      "detail": "Einstellungen, Konto und Mediathek",
+      "detail": "Datenpfade",
       "dialog": {
         "body": "Einstellungen:\n{}\n\nGoogle-Konto:\n{}\n\nGoogle-Client-Konfiguration:\n{}\n\nMediathek:\n{}"
       }
+    },
+    "reset_title": "Zurücksetzen",
+    "reset_confirm": "Alle Einstellungen auf Standardwerte zurücksetzen?",
+    "sections": {
+      "general": "Allgemein",
+      "playback": "Wiedergabe",
+      "account": "Konto",
+      "advanced": "Erweitert"
+    },
+    "playback_speed": {
+      "title": "Wiedergabetempo",
+      "save_failed": "Wiedergabegeschwindigkeit konnte nicht gespeichert werden",
+      "saved": "Wiedergabegeschwindigkeit gespeichert"
+    },
+    "sponsorblock": {
+      "title": "SponsorBlock",
+      "save_failed": "SponsorBlock-Einstellung konnte nicht gespeichert werden",
+      "enabled": "SponsorBlock aktiviert",
+      "disabled": "SponsorBlock deaktiviert"
+    },
+    "autoplay": {
+      "title": "Autoplay",
+      "save_failed": "Autoplay-Einstellung konnte nicht gespeichert werden",
+      "enabled": "Autoplay aktiviert",
+      "disabled": "Autoplay deaktiviert"
+    },
+    "debug_logging": {
+      "title": "Debug-Log (SD)",
+      "save_failed": "Debug-Protokollierung konnte nicht gespeichert werden",
+      "enabled": "Debug-Protokollierung aktiviert",
+      "disabled": "Debug-Protokollierung deaktiviert"
     }
   },
   "detail": {
     "play_action": "Abspielen",
     "channel_action": "Kanal",
-    "related_action": "Ähnliche Videos",
+    "related_action": "Ähnliche",
     "more_action": "Mehr",
-    "favorite_action": "Favorisieren",
-    "unfavorite_action": "Favorit entfernen",
+    "favorite_action": "Favorit",
+    "unfavorite_action": "Entfernen",
     "default_title": "Videodetails",
     "no_description": "Keine Beschreibung verfügbar.",
     "status_play": "A Abspielen",

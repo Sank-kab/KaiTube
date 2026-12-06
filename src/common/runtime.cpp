@@ -4,18 +4,21 @@
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace newpipe {
 namespace {
 
 std::mutex g_runtime_mutex;
 std::optional<PlaybackRequest> g_pending_playback;
+std::vector<StreamItem> g_autoplay_queue;
+size_t g_autoplay_index = 0;
 std::string g_last_playback_error;
 
 }  // namespace
 
 void queue_playback(PlaybackRequest request) {
-    ui_requests_cancel=true;
+    ui_requests_cancel = true;
     std::lock_guard<std::mutex> lock(g_runtime_mutex);
     g_pending_playback = std::move(request);
 }
@@ -30,6 +33,29 @@ std::optional<PlaybackRequest> take_pending_playback() {
 void clear_pending_playback() {
     std::lock_guard<std::mutex> lock(g_runtime_mutex);
     g_pending_playback.reset();
+}
+
+void set_autoplay_queue(std::vector<StreamItem> items, size_t next_index) {
+    std::lock_guard<std::mutex> lock(g_runtime_mutex);
+    g_autoplay_queue = std::move(items);
+    g_autoplay_index = next_index;
+}
+
+std::optional<StreamItem> take_next_autoplay_item() {
+    std::lock_guard<std::mutex> lock(g_runtime_mutex);
+    while (g_autoplay_index < g_autoplay_queue.size()) {
+        StreamItem next = g_autoplay_queue[g_autoplay_index++];
+        if (!next.url.empty()) {
+            return next;
+        }
+    }
+    return std::nullopt;
+}
+
+void clear_autoplay_queue() {
+    std::lock_guard<std::mutex> lock(g_runtime_mutex);
+    g_autoplay_queue.clear();
+    g_autoplay_index = 0;
 }
 
 void set_last_playback_error(std::string error_message) {

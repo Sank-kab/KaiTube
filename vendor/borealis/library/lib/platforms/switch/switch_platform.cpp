@@ -306,12 +306,18 @@ void SwitchPlatform::setThemeVariant(ThemeVariant theme)
 
 SwitchPlatform::~SwitchPlatform()
 {
-    delete this->audioPlayer;
-    delete this->inputManager;
-    delete this->videoContext;
-    delete this->imeManager;
-
     appletUnhook(&applet_hook_cookie);
+
+    delete this->audioPlayer;
+    this->audioPlayer = nullptr;
+    delete this->inputManager;
+    this->inputManager = nullptr;
+    delete this->videoContext;
+    this->videoContext = nullptr;
+    delete this->fontLoader;
+    this->fontLoader = nullptr;
+    delete this->imeManager;
+    this->imeManager = nullptr;
 }
 
 } // namespace brls

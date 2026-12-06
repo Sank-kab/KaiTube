@@ -69,6 +69,9 @@ const std::string dialogXML = R"xml(
                     id="brls/dialog/button3"
                     width="auto"
                     height="72"
+                    paddingLeft="16"
+                    paddingRight="16"
+                    clipsToBounds="true"
                     axis="column"
                     focusable="true"
                     justifyContent="center"
@@ -95,6 +98,9 @@ const std::string dialogXML = R"xml(
                         width="0"
                         height="auto"
                         grow="1"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        clipsToBounds="true"
                         focusable="true"
                         justifyContent="center"
                         alignItems="center"
@@ -117,6 +123,9 @@ const std::string dialogXML = R"xml(
                         width="0"
                         height="auto"
                         grow="1"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        clipsToBounds="true"
                         focusable="true"
                         justifyContent="center"
                         alignItems="center"
@@ -247,8 +256,10 @@ void Dialog::rebuildButtons()
 
 void Dialog::buttonClick(DialogButton* button)
 {
-    dismiss([button] {
-        button->cb();
+    auto cb = button ? button->cb : VoidEvent::Callback{};
+    dismiss([cb] {
+        if (cb)
+            cb();
     });
 }
 

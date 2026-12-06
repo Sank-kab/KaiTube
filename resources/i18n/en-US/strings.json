@@ -48,9 +48,9 @@
   "subscriptions": {
     "session_action": "Session",
     "session_load_failed": "Session load failed",
-    "session_load_failed_body": "Delete the saved session file and import it again, or press RB to enter a new cookie.",
+    "session_load_failed_body": "Press R to sign in again with YouTube TV (QR / code) or import an auth file from SD.",
     "feed_load_failed": "Unable to load subscriptions feed",
-    "feed_load_failed_body": "A session is saved, but YouTube did not return the feed.\nTry re-importing the auth file with RB or using cookies from a different account.",
+    "feed_load_failed_body": "A session is saved, but YouTube did not return the feed.\nPress R to sign in again with YouTube TV (QR / code) or re-import an auth file.",
     "current_source": "Current source:\n{}",
     "session_prefix": "Session: {}",
     "controls": "A Play • Y Info • X Refresh • RB Session",
@@ -94,7 +94,7 @@
       "save_failed": "Failed to save language",
       "saved": "Language applied",
       "options": {
-        "auto": "System Default",
+        "auto": "System",
         "korean": "Korean",
         "english": "English"
       }
@@ -104,7 +104,9 @@
       "save_failed": "Failed to save playback quality",
       "saved": "Saved playback quality",
       "options": {
-        "best": "Best (docked 1080p / handheld 720p)",
+        "best": "Auto (1080p / 4K)",
+        "uhd_2160": "4K (2160p)",
+        "hd_1440": "1440p",
         "hd_1080": "1080p",
         "hd_720": "720p",
         "low_320": "360p"
@@ -133,7 +135,7 @@
       "disabled": "Short videos will be shown again"
     },
     "session": {
-      "title": "YouTube cookies",
+      "title": "YouTube account",
       "load_failed": "Failed to load session",
       "saved": "Saved",
       "signed_out": "Not signed in",
@@ -146,10 +148,41 @@
     },
     "storage": {
       "title": "Storage paths",
-      "detail": "Settings / session / library files",
+      "detail": "App data paths",
       "dialog": {
         "body": "Settings:\n{}\n\nGoogle account:\n{}\n\nGoogle client configuration:\n{}\n\nLibrary:\n{}"
       }
+    },
+    "reset_title": "Reset defaults",
+    "reset_confirm": "Restore all settings to their default values?",
+    "sections": {
+      "general": "General",
+      "playback": "Playback",
+      "account": "Account",
+      "advanced": "Advanced"
+    },
+    "playback_speed": {
+      "title": "Playback speed",
+      "save_failed": "Failed to save playback speed",
+      "saved": "Saved default playback speed"
+    },
+    "sponsorblock": {
+      "title": "SponsorBlock",
+      "save_failed": "Failed to save SponsorBlock setting",
+      "enabled": "SponsorBlock enabled",
+      "disabled": "SponsorBlock disabled"
+    },
+    "autoplay": {
+      "title": "Autoplay",
+      "save_failed": "Failed to save Autoplay setting",
+      "enabled": "Autoplay enabled",
+      "disabled": "Autoplay disabled"
+    },
+    "debug_logging": {
+      "title": "Debug log (SD)",
+      "save_failed": "Failed to save debug logging setting",
+      "enabled": "Debug logging enabled",
+      "disabled": "Debug logging disabled"
     }
   },
   "detail": {
@@ -158,7 +191,7 @@
     "related_action": "Related",
     "more_action": "More",
     "favorite_action": "Favorite",
-    "unfavorite_action": "Unfavorite",
+    "unfavorite_action": "Remove",
     "default_title": "Video details",
     "no_description": "No description available yet.",
     "status_play": "A Play",

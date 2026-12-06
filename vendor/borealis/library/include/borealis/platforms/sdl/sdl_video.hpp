@@ -44,8 +44,11 @@ class SDLVideoContext : public VideoContext
     double getScaleFactor() override;
 
   private:
-    SDL_Window* window     = nullptr;
-    NVGcontext* nvgContext = nullptr;
+    SDL_Window* window       = nullptr;
+#ifdef BOREALIS_USE_OPENGL
+    SDL_GLContext glContext  = nullptr;
+#endif
+    NVGcontext* nvgContext   = nullptr;
 };
 
 } // namespace brls

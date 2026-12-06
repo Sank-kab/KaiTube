@@ -31,13 +31,28 @@ public:
         std::string* error_message = nullptr);
     bool clear_auth_session(std::string* error_message = nullptr);
 
+    static void invalidate_all_caches();
+
     std::vector<Kiosk> list_kiosks() const override;
-    std::optional<HomeFeed> experimental_account_feed(bool history) const;
+    std::optional<HomeFeed> experimental_account_feed(bool history, bool force_refresh = false) const;
     std::optional<HomeFeed> get_home_feed(const std::string& kiosk_id) const override;
-    std::optional<HomeFeed> get_subscriptions_feed() const;
+    std::optional<HomeFeed> get_home_feed(const std::string& kiosk_id, bool force_refresh) const;
+    std::optional<HomeFeed> get_subscriptions_feed(bool force_refresh = false) const;
     std::optional<HomeFeed> get_related_feed(const StreamItem& item) const;
     std::optional<HomeFeed> get_channel_feed(const StreamItem& item) const;
     std::optional<HomeFeed> get_playlist_feed(const StreamItem& item) const;
+    std::optional<HomeFeed> get_playlist_feed_by_id(
+        const std::string& playlist_id,
+        bool force_refresh = false) const;
+    std::optional<HomeFeed> get_watch_later_feed(bool force_refresh = false) const;
+    std::optional<HomeFeed> get_liked_videos_feed(bool force_refresh = false) const;
+    std::vector<PlaylistSummary> get_account_playlists(bool force_refresh = false) const;
+    std::optional<HomeFeed> fetch_browse_continuation(
+        const std::string& token,
+        bool authenticated = false) const;
+    SearchResults fetch_search_continuation(const std::string& token) const;
+    std::vector<std::string> get_search_suggestions(const std::string& query) const;
+    std::vector<SponsorSegment> fetch_sponsor_segments(const std::string& video_id) const;
     std::optional<CommentPage> get_comments(const StreamItem& item) const;
     SearchResults search(const std::string& query) const override;
     std::optional<StreamDetail> get_stream_detail(const std::string& url) const override;
@@ -47,20 +62,28 @@ private:
         const std::string& kiosk_id,
         const std::string& title,
         const std::string& query,
-        bool allow_short_videos) const;
+        bool allow_short_videos,
+        bool force_refresh) const;
     std::optional<HomeFeed> fetch_authenticated_browse_feed(
         const std::string& browse_id,
         const std::string& title,
         const std::string& referer,
         size_t limit,
-        bool allow_short_videos) const;
+        bool allow_short_videos,
+        bool force_refresh) const;
     std::optional<StreamDetail> fetch_stream_detail_from_player(const std::string& url) const;
+    std::optional<HomeFeed> fetch_channel_feed_from_browse(
+        const StreamItem& item,
+        const std::string& channel_id,
+        size_t limit) const;
     std::optional<HomeFeed> fetch_channel_feed_from_rss(
         const StreamItem& item,
+        const std::string& channel_id,
         size_t limit) const;
     std::optional<HomeFeed> fetch_playlist_feed_from_browse(
         const std::string& playlist_id,
-        size_t limit) const;
+        size_t limit,
+        bool force_refresh) const;
     std::optional<CommentPage> fetch_comments_from_watch(
         const StreamItem& item,
         size_t limit) const;
@@ -75,13 +98,6 @@ private:
     HttpsHttpClient owned_client_;
     HttpClient* client_ = nullptr;
     AuthStore* auth_store_ = nullptr;
-    mutable std::unordered_map<std::string, HomeFeed> home_feed_cache_;
-    mutable std::unordered_map<std::string, HomeFeed> related_feed_cache_;
-    mutable std::unordered_map<std::string, HomeFeed> channel_feed_cache_;
-    mutable std::unordered_map<std::string, HomeFeed> playlist_feed_cache_;
-    mutable std::unordered_map<std::string, HomeFeed> authenticated_browse_cache_;
-    mutable std::unordered_map<std::string, StreamDetail> detail_cache_;
-    mutable std::unordered_map<std::string, CommentPage> comments_cache_;
     mutable std::string error_message_;
 };
 

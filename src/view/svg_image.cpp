@@ -62,6 +62,9 @@ void SVGImage::setImageFromSVGFile(const std::string& value) {
     filePath = value;
 #ifdef USE_LIBROMFS
     if (value.rfind("@res/", 0) == 0) return this->setImageFromSVGRes(value.substr(5));
+    if (!value.empty() && value[0] != '/' && value.find(':') == std::string::npos) {
+        return this->setImageFromSVGRes(value);
+    }
 #endif
     if (checkCache(value) > 0) return;
 

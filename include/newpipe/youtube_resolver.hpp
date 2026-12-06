@@ -11,15 +11,17 @@
 namespace newpipe {
 
 enum class PlaybackQualityMode {
-    // BEST auto-selects by console state: docked -> 1080p, handheld -> 720p.
+    // BEST auto-selects by console state: docked -> 2160p (4K), handheld -> 1080p.
     BEST = 0,
     HD_1080 = 1,
     HD_720 = 2,
     LOW_320 = 3,
+    HD_1440 = 4,
+    UHD_2160 = 5,
 };
 
 // Resolves a quality mode to a target video height. BEST inspects the Switch
-// operation mode (docked -> 1080p, handheld -> 720p); on host it targets 1080p.
+// operation mode (docked -> 2160p, handheld -> 1080p); on host it targets 2160p.
 int preferred_height_for_quality(PlaybackQualityMode mode);
 
 struct ResolvedPlayback {
@@ -38,6 +40,7 @@ struct ResolvedPlayback {
     std::string fallback_http_header_fields;
     std::string fallback_quality_label;
     std::string fallback_external_audio_url;
+    std::string video_codec;
     bool use_ump = false;
     bool is_live = false;
 };

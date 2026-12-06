@@ -1,4 +1,32 @@
-# Binary audit: beta0.0.2
+# Binary audit: 1.0.0
+
+- Filename: `KaiTube-1.0.0.nro`
+- SHA-256: `ff9728acb7a95ff6c993233ff8dfd96b479ae034c9f3ca4b80bac548ab6ff2fa`
+- Size: 45,817,702 bytes (2,121,212 bytes smaller than `KaiTube-beta0.0.2.nro` at 47,938,914 bytes)
+- `output/SHA256SUMS` & root `SHA256SUMS`: exact hash and filename match
+- NACP: `KaiTube` / `Sank-kab` / `1.0.0` with matching `resources/icon/icon.jpg`
+- Toolchain & SDK (`[ounce]` pacman repo, static linking `-DOUNCE_SHARED=OFF`):
+  - `devkitA64 r30-1` (GCC 16.1.0)
+  - `libounce 20261127-1`
+  - `ouncevk 20261123.1-1`
+  - `libkaihen 20261201.1-1`
+  - `FFmpeg 7.1.6` (`libavformat 61.7.103`) + `switch-dav1d 1.5.0-1` + `switch-libwebp 1.0.2-2`
+- Link map (`output/kaitube-native.map`) verified by `scripts/verify-build.py`:
+  - Compiled with `-D__SWITCH2__`
+  - Statically linked `/libounce/lib/libounce.a`, Switch 2 FFmpeg archives (`libavformat.a`, `libavcodec.a`, `libavfilter.a`, `libswscale.a`, `libavutil.a`), and `libwebp.a`
+  - No Switch 1 `/libnx/lib/libnx.a`
+  - No Switch 1 GPU libraries (`EGL`, `GLESv2`, `glapi`, `drm_nouveau`, `vulkan` from `/portlibs/switch/lib/`)
+  - No `libmpv`
+- Secret hygiene verified by `scripts/verify-build.py` and source scan:
+  - Zero hardcoded Google/YouTube OAuth client IDs (`<digits>-<id>.apps.googleusercontent.com`) or client secrets (`GOCSPX-...`) in source or NRO binary (TV OAuth uses runtime public bundle discovery or optional user-supplied `/switch/kaitube_oauth_client.json`)
+- RomFS: 55 entries, no cookie/session files, OAuth config, personal logs, Nintendo/Morisawa fonts, or demo resources
+- Translations verified by `scripts/check-translations.py`: 7 languages (`en-US`, `it`, `fr`, `de`, `es`, `pt`, `ko`), 212 menu keys + 143 extra messages each (all 135 `ui()` and 142 `tr()` keys checked in C++)
+
+Static inspection is not an independent console hardware test or an exhaustive security/legal certification. Findings apply only to the SHA-256 hash above. Preserve applicable source and license obligations when distributing.
+
+---
+
+# Historical binary audit: beta0.0.2
 
 - Filename: `KaiTube-beta0.0.2.nro`
 - SHA-256: `6c6b57dbf16629d864135761f31c9f4410fdef9ffd66db7ff0af47a08e2c5c6a`

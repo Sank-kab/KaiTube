@@ -8,11 +8,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install host dependencies
-        run: sudo apt-get update && sudo apt-get install -y g++ libssl-dev
-      - name: Validate resources and scripts
+        run: sudo apt-get update && sudo apt-get install -y gcc g++ libssl-dev libcurl4-openssl-dev libwebp-dev zlib1g-dev
+      - name: Validate resources, SDK config, and scripts
         run: |
+          python3 scripts/check-sdk.py
           python3 scripts/check-translations.py
-          bash -n build.sh build-native.sh scripts/build-app.sh
+          bash -n build.sh build-native.sh scripts/build-app.sh scripts/download-sdk.sh vendor/switch-portlibs/build_custom_portlibs.sh tests/run-native-host.sh
       - name: Host regression tests
         run: |
           set -e
@@ -24,3 +25,25 @@ jobs:
           /tmp/resume-test
           g++ -std=c++17 -Iinclude -Ivendor/third_party tests/ump_test.cpp src/common/ump.cpp -o /tmp/ump-test
           /tmp/ump-test
+          mkdir -p /tmp/qjs-obj
+          for src in quickjs.c libregexp.c libunicode.c dtoa.c; do
+            gcc -std=gnu11 -O2 -D_GNU_SOURCE -Ivendor/quickjs -c "vendor/quickjs/$src" -o "/tmp/qjs-obj/${src%.c}.o"
+          done
+          g++ -std=c++17 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party -Ivendor/quickjs \
+            tests/stores_settings_test.cpp \
+            src/common/settings_store.cpp src/common/library_store.cpp src/common/log.cpp \
+            src/common/youtube_resolver.cpp src/common/auth_store.cpp src/common/tv_oauth.cpp \
+            src/common/http_client.cpp src/common/ump.cpp src/common/throttling_decrypter.cpp \
+            /tmp/qjs-obj/*.o -lcurl -lcrypto -lm -pthread -o /tmp/stores-settings-test
+          /tmp/stores-settings-test
+          g++ -std=c++17 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party \
+            tests/tv_oauth_test.cpp \
+            src/common/tv_oauth.cpp src/common/auth_store.cpp src/common/youtube_catalog_service.cpp \
+            src/common/settings_store.cpp src/common/http_client.cpp src/common/log.cpp \
+            -lcurl -lcrypto -pthread -o /tmp/tv-oauth-test
+          /tmp/tv-oauth-test
+          g++ -std=c++17 -DKAITUBE_HOST_CURL -DKAITUBE_HAS_WEBP=1 -Itests/stubs -Iinclude -Ivendor/third_party \
+            tests/image_loader_test.cpp \
+            src/common/image_loader.cpp src/common/http_client.cpp src/common/log.cpp \
+            -lwebp -lz -lcurl -pthread -o /tmp/image-loader-test
+          /tmp/image-loader-test

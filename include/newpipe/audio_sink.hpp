@@ -14,7 +14,9 @@ public:
   bool reset(std::string &error);
   bool open(std::string &error);
   size_t enqueue(const int16_t *stereo, size_t frames);
+  void flush();
   bool update(std::string &error);
+  uint64_t submitted() const;
   uint64_t played() const;
   uint64_t queued() const;
   void pause(bool paused);

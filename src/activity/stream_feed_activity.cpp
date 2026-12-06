@@ -20,7 +20,7 @@ StreamFeedActivity::StreamFeedActivity(std::string title, std::vector<newpipe::S
 }
 
 void StreamFeedActivity::onContentAvailable() {
-    brls::delay(500, [this,life=life_]() { if(life->alive)interactionReady_.store(true); });
+    brls::delay(50, [this, life = life_]() { if (life->alive) interactionReady_.store(true); });
     this->registerAction(newpipe::tr("hints/back"), brls::BUTTON_B, [](brls::View*) {
         brls::Application::popActivity();
         return true;
@@ -55,7 +55,7 @@ void StreamFeedActivity::buildGrid() {
             card->setData(this->items_[j]);
             const size_t idx = j;
             card->registerClickAction([this, idx](brls::View*) {
-                this->playStream(this->items_[idx]);
+                this->playStream(idx);
                 return true;
             });
             card->registerAction(newpipe::tr("common/info"), brls::ControllerButton::BUTTON_Y, [this, idx](brls::View*) {
@@ -74,16 +74,17 @@ void StreamFeedActivity::buildGrid() {
         auto* card=static_cast<StreamCard*>(v);
         if(card->video_url_==newpipe::focused_video) {
           newpipe::restore_video_focus=false;
-          brls::delay(100,[this,life=life_,card]{if(life->alive)brls::Application::giveFocus(card);});return;
+          brls::delay(16,[this,life=life_,card]{if(life->alive)brls::Application::giveFocus(card);});return;
         }
       }
     }
 }
 
-void StreamFeedActivity::playStream(const newpipe::StreamItem& item) {
-    if (!allowInitialInput()) {
+void StreamFeedActivity::playStream(size_t index) {
+    if (!allowInitialInput() || index >= this->items_.size()) {
         return;
     }
+    const auto& item = this->items_[index];
     const std::optional<newpipe::StreamDetail> detail;
     const auto request = newpipe::build_playback_request(item, detail);
     if (!request.has_value()) {
@@ -95,9 +96,10 @@ void StreamFeedActivity::playStream(const newpipe::StreamItem& item) {
     std::string ignored_error;
     newpipe::LibraryStore::instance().add_history(history_item, &ignored_error);
     newpipe::logf("feed_activity: queue playback url=%s", request->url.c_str());
-    newpipe::restore_activity=[title=title_,items=items_] {
-      brls::Application::pushActivity(new StreamFeedActivity(title,items));
+    newpipe::restore_activity = [title = title_, items = items_] {
+        brls::Application::pushActivity(new StreamFeedActivity(title, items));
     };
+    newpipe::set_autoplay_queue(this->items_, index + 1);
     newpipe::request_playback(*request);
 }
 

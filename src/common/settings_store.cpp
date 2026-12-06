@@ -1,6 +1,9 @@
 #include "newpipe/ui_text.hpp"
 #include "newpipe/settings_store.hpp"
 
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 
@@ -31,13 +34,53 @@ bool read_text_file(const std::string& path, std::string& out) {
 }
 
 bool write_text_file(const std::string& path, const std::string& contents) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    const std::string temporary = path + ".tmp";
+    const std::string backup = path + ".bak";
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output.good()) {
+        logf("settings-save: open temporary failed errno=%d", errno);
         return false;
     }
-
     output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-    return output.good();
+    output.flush();
+    bool ok = output.good();
+    output.close();
+    ok = ok && !output.fail();
+    if (!ok) {
+        logf("settings-save: write/close failed errno=%d", errno);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) == 0) {
+        std::remove(backup.c_str());
+        return true;
+    }
+    const int first_error = errno;
+    std::string old_contents;
+    if (!read_text_file(path, old_contents)) {
+        logf("settings-save: commit failed errno=%d", first_error);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::remove(backup.c_str()) != 0 && errno != ENOENT) {
+        logf("settings-save: stale backup removal failed errno=%d", errno);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::rename(path.c_str(), backup.c_str()) != 0) {
+        logf("settings-save: backup rename failed errno=%d", errno);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) != 0) {
+        const int commit_error = errno;
+        const int rollback = std::rename(backup.c_str(), path.c_str());
+        logf("settings-save: replacement failed errno=%d rollback=%d", commit_error, rollback);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    std::remove(backup.c_str());
+    return true;
 }
 
 std::string sanitize_startup_tab(std::string value) {
@@ -80,9 +123,22 @@ PlaybackQualityMode sanitize_playback_quality(int value) {
             return PlaybackQualityMode::HD_720;
         case static_cast<int>(PlaybackQualityMode::LOW_320):
             return PlaybackQualityMode::LOW_320;
+        case static_cast<int>(PlaybackQualityMode::HD_1440):
+            return PlaybackQualityMode::HD_1440;
+        case static_cast<int>(PlaybackQualityMode::UHD_2160):
+            return PlaybackQualityMode::UHD_2160;
         default:
             return PlaybackQualityMode::BEST;
     }
+}
+
+double sanitize_playback_speed(double value) {
+    for (double allowed : {0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0}) {
+        if (std::abs(value - allowed) < 0.01) {
+            return allowed;
+        }
+    }
+    return 1.0;
 }
 
 json serialize_settings(const AppSettings& settings) {
@@ -91,7 +147,12 @@ json serialize_settings(const AppSettings& settings) {
         {"startup_tab", settings.startup_tab},
         {"home_kiosk", settings.home_kiosk},
         {"playback_quality", static_cast<int>(settings.playback_quality)},
+        {"default_playback_speed", settings.default_playback_speed},
+        {"decoder_software_only", settings.decoder_software_only},
         {"hide_short_videos", settings.hide_short_videos},
+        {"sponsorblock_enabled", settings.sponsorblock_enabled},
+        {"autoplay_enabled", settings.autoplay_enabled},
+        {"debug_logging", settings.debug_logging},
     };
 }
 
@@ -100,9 +161,21 @@ AppSettings deserialize_settings(const json& root) {
     settings.language = sanitize_language(get_string(root, "language"));
     settings.startup_tab = sanitize_startup_tab(get_string(root, "startup_tab"));
     settings.home_kiosk = sanitize_home_kiosk(get_string(root, "home_kiosk"));
-    settings.playback_quality =
-        sanitize_playback_quality(root.value("playback_quality", 3));
+    settings.playback_quality = sanitize_playback_quality(
+        root.value("playback_quality", static_cast<int>(PlaybackQualityMode::BEST)));
+    double raw_speed = 1.0;
+    if (root.contains("default_playback_speed") && root.at("default_playback_speed").is_number()) {
+        raw_speed = root.at("default_playback_speed").get<double>();
+    }
+    settings.default_playback_speed = sanitize_playback_speed(raw_speed);
+    settings.decoder_software_only =
+        (root.contains("decoder_software_only") && root.at("decoder_software_only").is_boolean())
+            ? root.at("decoder_software_only").get<bool>()
+            : false;
     settings.hide_short_videos = root.value("hide_short_videos", false);
+    settings.sponsorblock_enabled = root.value("sponsorblock_enabled", true);
+    settings.autoplay_enabled = root.value("autoplay_enabled", false);
+    settings.debug_logging = root.value("debug_logging", false);
     return settings;
 }
 
@@ -131,9 +204,11 @@ bool SettingsStore::load(std::string* error_message) {
     }
 
     std::string raw;
-    if (!read_text_file(default_settings_store_path(), raw)) {
+    if (!read_text_file(default_settings_store_path(), raw)
+        && !read_text_file(default_settings_store_path() + ".bak", raw)) {
         this->settings_ = AppSettings{};
         this->loaded_ = true;
+        set_debug_logging(this->settings_.debug_logging);
         if (error_message) {
             error_message->clear();
         }
@@ -150,16 +225,22 @@ bool SettingsStore::load(std::string* error_message) {
 
     this->settings_ = deserialize_settings(root);
     this->loaded_ = true;
+    set_debug_logging(this->settings_.debug_logging);
     if (error_message) {
         error_message->clear();
     }
 
-    logf("settings: loaded language=%s startup=%s kiosk=%s quality=%d hide_shorts=%d",
+    logf("settings: loaded language=%s startup=%s kiosk=%s quality=%d speed=%.2f sw=%d hide_shorts=%d sponsorblock=%d autoplay=%d debug=%d",
          this->settings_.language.c_str(),
          this->settings_.startup_tab.c_str(),
          this->settings_.home_kiosk.c_str(),
          static_cast<int>(this->settings_.playback_quality),
-         this->settings_.hide_short_videos ? 1 : 0);
+         this->settings_.default_playback_speed,
+         this->settings_.decoder_software_only ? 1 : 0,
+         this->settings_.hide_short_videos ? 1 : 0,
+         this->settings_.sponsorblock_enabled ? 1 : 0,
+         this->settings_.autoplay_enabled ? 1 : 0,
+         this->settings_.debug_logging ? 1 : 0);
     return true;
 }
 
@@ -234,6 +315,32 @@ bool SettingsStore::update_playback_quality(
     return this->persist(error_message);
 }
 
+bool SettingsStore::update_default_playback_speed(double speed, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.default_playback_speed = sanitize_playback_speed(speed);
+    }
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_decoder_software_only(bool software_only, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.decoder_software_only = software_only;
+    }
+
+    return this->persist(error_message);
+}
+
 bool SettingsStore::update_hide_short_videos(bool hide_short_videos, std::string* error_message) {
     if (!this->ensure_loaded(error_message)) {
         return false;
@@ -247,6 +354,46 @@ bool SettingsStore::update_hide_short_videos(bool hide_short_videos, std::string
     return this->persist(error_message);
 }
 
+bool SettingsStore::update_sponsorblock_enabled(bool enabled, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.sponsorblock_enabled = enabled;
+    }
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_autoplay_enabled(bool enabled, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.autoplay_enabled = enabled;
+    }
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_debug_logging(bool enabled, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.debug_logging = enabled;
+    }
+    set_debug_logging(enabled);
+
+    return this->persist(error_message);
+}
+
 bool SettingsStore::reset(std::string* error_message) {
     if (!this->ensure_loaded(error_message)) {
         return false;
@@ -256,27 +403,28 @@ bool SettingsStore::reset(std::string* error_message) {
         std::lock_guard<std::mutex> lock(this->mutex_);
         this->settings_ = AppSettings{};
     }
+    set_debug_logging(false);
 
     return this->persist(error_message);
 }
 
 bool SettingsStore::ensure_loaded(std::string* error_message) {
-    if (this->loaded_) {
-        if (error_message) {
-            error_message->clear();
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        if (this->loaded_) {
+            if (error_message) {
+                error_message->clear();
+            }
+            return true;
         }
-        return true;
     }
 
     return this->load(error_message);
 }
 
 bool SettingsStore::persist(std::string* error_message) {
-    json root;
-    {
-        std::lock_guard<std::mutex> lock(this->mutex_);
-        root = serialize_settings(this->settings_);
-    }
+    std::lock_guard<std::mutex> lock(this->mutex_);
+    const json root = serialize_settings(this->settings_);
 
     if (!write_text_file(default_settings_store_path(), root.dump(2))) {
         if (error_message) {

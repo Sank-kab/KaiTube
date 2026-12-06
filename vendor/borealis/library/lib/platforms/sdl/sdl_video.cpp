@@ -275,14 +275,14 @@ SDLVideoContext::SDLVideoContext(std::string windowTitle, uint32_t windowWidth, 
     }
 #ifdef BOREALIS_USE_OPENGL
     // Configure window
-    SDL_GLContext context = SDL_GL_CreateContext(window);
-    if (!context)
+    this->glContext = SDL_GL_CreateContext(window);
+    if (!this->glContext)
     {
         Logger::error("sdl: SDL_GL_CreateContext failed: {}", SDL_GetError());
         fatal("sdl: failed to create GL context");
         return;
     }
-    if (SDL_GL_MakeCurrent(window, context) != 0)
+    if (SDL_GL_MakeCurrent(window, this->glContext) != 0)
     {
         Logger::error("sdl: SDL_GL_MakeCurrent failed: {}", SDL_GetError());
         fatal("sdl: failed to activate GL context");
@@ -439,6 +439,10 @@ double SDLVideoContext::getScaleFactor()
 
 SDLVideoContext::~SDLVideoContext()
 {
+    if (this->window)
+    {
+        SDL_DelEventWatch(sdlWindowEventWatcher, this->window);
+    }
     try
     {
         if (this->nvgContext)
@@ -457,13 +461,29 @@ SDLVideoContext::~SDLVideoContext()
             nvgDeleteD3D11(this->nvgContext);
             D3D11_CONTEXT = nullptr;
 #endif
+            this->nvgContext = nullptr;
         }
     }
     catch (...)
     {
         Logger::error("Cannot delete nvg Context");
     }
-    SDL_DestroyWindow(this->window);
+#ifdef BOREALIS_USE_OPENGL
+    if (this->glContext)
+    {
+#if defined(__SWITCH2__)
+        glFinish();
+#endif
+        SDL_GL_MakeCurrent(this->window, nullptr);
+        SDL_GL_DeleteContext(this->glContext);
+        this->glContext = nullptr;
+    }
+#endif
+    if (this->window)
+    {
+        SDL_DestroyWindow(this->window);
+        this->window = nullptr;
+    }
     SDL_Quit();
 }
 

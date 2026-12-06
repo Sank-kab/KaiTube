@@ -25,7 +25,7 @@
   },
   "common": {
     "close": "Fermer",
-    "info": "Informations",
+    "info": "Info",
     "none": "Aucun",
     "refresh": "Actualiser",
     "service_init_failed": "Échec du service : {}",
@@ -69,8 +69,8 @@
       "saved": "Connecté\n{}",
       "signed_out": "Non connecté\n{}"
     },
-    "session_load_failed_body": "Impossible de charger le compte",
-    "feed_load_failed_body": "Impossible de charger les abonnements",
+    "session_load_failed_body": "Appuyez sur R pour vous reconnecter avec YouTube TV (QR / code) ou importer un fichier depuis la SD.",
+    "feed_load_failed_body": "Une session est enregistrée, mais YouTube n'a renvoyé aucun flux.\nAppuyez sur R pour vous reconnecter avec YouTube TV (QR / code) ou réimporter un fichier.",
     "signed_out_body": "Connexion requise\n{}"
   },
   "library": {
@@ -94,7 +94,7 @@
       "save_failed": "Impossible d'enregistrer la langue",
       "saved": "Langue appliquée",
       "options": {
-        "auto": "Langue de la console",
+        "auto": "Système",
         "korean": "Coréen",
         "english": "Anglais"
       }
@@ -104,7 +104,9 @@
       "save_failed": "Impossible d'enregistrer la qualité",
       "saved": "Qualité enregistrée",
       "options": {
-        "best": "Automatique (TV 1080p / portable 720p)",
+        "best": "Auto (1080p / 4K)",
+        "uhd_2160": "4K (2160p)",
+        "hd_1440": "1440p",
         "hd_1080": "1080p",
         "hd_720": "720p",
         "low_320": "360p"
@@ -120,7 +122,7 @@
       "save_failed": "Impossible d'enregistrer la catégorie",
       "saved": "S'applique à la prochaine actualisation",
       "options": {
-        "recommended": "Suggestions publiques",
+        "recommended": "Recommandés",
         "live": "En direct",
         "music": "Musique",
         "gaming": "Jeux vidéo"
@@ -133,7 +135,7 @@
       "disabled": "Vidéos courtes visibles"
     },
     "session": {
-      "title": "Cookies YouTube",
+      "title": "Compte YouTube",
       "load_failed": "Échec du chargement du compte",
       "saved": "Connecté",
       "signed_out": "Non connecté",
@@ -146,19 +148,50 @@
     },
     "storage": {
       "title": "Stockage",
-      "detail": "Paramètres, compte et bibliothèque",
+      "detail": "Chemins des données",
       "dialog": {
         "body": "Paramètres:\n{}\n\nCompte Google:\n{}\n\nConfiguration Google:\n{}\n\nBibliothèque:\n{}"
       }
+    },
+    "reset_title": "Réinitialiser",
+    "reset_confirm": "Restaurer tous les paramètres par défaut ?",
+    "sections": {
+      "general": "Général",
+      "playback": "Lecture",
+      "account": "Compte",
+      "advanced": "Avancé"
+    },
+    "playback_speed": {
+      "title": "Vitesse vidéo",
+      "save_failed": "Impossible d'enregistrer la vitesse de lecture",
+      "saved": "Vitesse de lecture enregistrée"
+    },
+    "sponsorblock": {
+      "title": "SponsorBlock",
+      "save_failed": "Impossible d'enregistrer le paramètre SponsorBlock",
+      "enabled": "SponsorBlock activé",
+      "disabled": "SponsorBlock désactivé"
+    },
+    "autoplay": {
+      "title": "Lecture auto",
+      "save_failed": "Impossible d'enregistrer la lecture automatique",
+      "enabled": "Lecture automatique activée",
+      "disabled": "Lecture automatique désactivée"
+    },
+    "debug_logging": {
+      "title": "Journal debug (SD)",
+      "save_failed": "Impossible d'enregistrer le journal de débogage",
+      "enabled": "Journal de débogage activé",
+      "disabled": "Journal de débogage désactivé"
     }
   },
   "detail": {
     "play_action": "Lire",
     "channel_action": "Chaîne",
-    "related_action": "Vidéos similaires",
+    "related_action": "Similaires",
     "more_action": "Plus",
-    "favorite_action": "Ajouter aux favoris",
-    "unfavorite_action": "Retirer des favoris",
+    "favorite_action": "Favori",
+    "unfavorite_action": "Retirer",
     "default_title": "Détails de la vidéo",
     "no_description": "Aucune description disponible.",
     "status_play": "A Lire",

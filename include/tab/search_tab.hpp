@@ -10,6 +10,7 @@
 #include "newpipe/models.hpp"
 #include "newpipe/youtube_catalog_service.hpp"
 #include "view/auto_tab_frame.hpp"
+#include "view/tab_focus.hpp"
 
 class SearchTab : public AttachedView {
 public:
@@ -22,9 +23,12 @@ public:
 
 private:
     void doSearch(const std::string& query);
+    void openSuggestionsPicker(const std::string& prefix);
+    void loadMore();
     void buildGrid();
+    brls::View* createCard(size_t idx);
     bool allowInitialInput() const;
-    void playStream(const newpipe::StreamItem& item);
+    void playStream(size_t index);
     void openStream(const newpipe::StreamItem& item);
 
     BRLS_BIND(brls::Label, statusLabel, "search/status");
@@ -36,5 +40,8 @@ private:
     newpipe::YouTubeCatalogService service_;
     std::vector<newpipe::StreamItem> items_;
     std::string lastQuery_;
+    std::string continuationToken_;
+    newpipe::GridLoadMoreState loadMoreState_;
+    bool loadingMore_ = false;
     std::atomic<bool> interactionReady_{false};
 };

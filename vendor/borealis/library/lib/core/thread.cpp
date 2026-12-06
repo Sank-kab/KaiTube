@@ -178,12 +178,33 @@ void Threading::stop()
     task_loop_active = false;
 
 #ifdef BOREALIS_USE_STD_THREAD
-    task_loop_thread->join();
-    delete task_loop_thread;
-    task_loop_thread = nullptr;
+    if (task_loop_thread)
+    {
+        if (task_loop_thread->joinable())
+            task_loop_thread->join();
+        delete task_loop_thread;
+        task_loop_thread = nullptr;
+    }
 #else
-    pthread_join(task_loop_thread, NULL);
+    if (task_loop_thread)
+    {
+        pthread_join(task_loop_thread, NULL);
+        task_loop_thread = pthread_t(0);
+    }
 #endif
+    {
+        std::lock_guard<std::mutex> guard(m_async_mutex);
+        m_async_tasks.clear();
+    }
+    {
+        std::lock_guard<std::mutex> guard(m_sync_mutex);
+        m_sync_functions.clear();
+    }
+    {
+        std::lock_guard<std::mutex> guard(m_delay_mutex);
+        m_delay_tasks.clear();
+        m_delay_cancel_set.clear();
+    }
 }
 void Threading::std_task_loop() {
     task_loop(nullptr);

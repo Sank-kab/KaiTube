@@ -7,6 +7,7 @@
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
 #include <borealis/extern/nanovg/stb_image.h>
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -47,20 +48,22 @@ static std::vector<int> points(const std::string &s) {
   return out;
 }
 struct NativeText::Impl {
-  SDL_Renderer *renderer;
+  SDL_Renderer *renderer = nullptr;
   stbtt_fontinfo font{};
-  std::vector<unsigned char> data;
+  std::vector<unsigned char> data{};
   struct Entry {
-    SDL_Texture *texture;
-    int w, h;
+    SDL_Texture *texture = nullptr;
+    int w = 0, h = 0;
   };
-  std::unordered_map<std::string, Entry> cache;
+  std::unordered_map<std::string, Entry> cache{};
   ~Impl() {
     for (auto &e : cache)
       SDL_DestroyTexture(e.second.texture);
   }
 };
-NativeText::NativeText(SDL_Renderer *renderer) : impl_(new Impl{renderer}) {}
+NativeText::NativeText(SDL_Renderer *renderer) : impl_(new Impl()) {
+  impl_->renderer = renderer;
+}
 NativeText::~NativeText() = default;
 bool NativeText::load(const std::string &path) {
 #ifdef __SWITCH__
@@ -136,7 +139,7 @@ void NativeText::draw(const std::string &text, int x, int y, int pixels,
             continue;
           auto *dest = &rgba[(static_cast<size_t>(dy) * w + dx) * 4];
           dest[0] = dest[1] = dest[2] = 255;
-          dest[3] = bitmap[by * bw + bx];
+          dest[3] = std::max(dest[3], bitmap[by * bw + bx]);
         }
       stbtt_FreeBitmap(bitmap, nullptr);
       int advance, bearing;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 #include <vector>
 
 #include <borealis.hpp>
@@ -10,6 +11,7 @@
 #include "newpipe/settings_store.hpp"
 #include "newpipe/youtube_catalog_service.hpp"
 #include "view/auto_tab_frame.hpp"
+#include "view/tab_focus.hpp"
 
 class HomeTab : public AttachedView {
 public:
@@ -22,11 +24,15 @@ public:
 
 private:
     void loadHome(bool forceRefresh = false);
+    void loadMore();
     void scheduleLoadHome(long delay_ms);
+    void updateSourceLabel();
+    void updateStatusCount(const std::string& feedTitle, const std::string& kioskId);
     void buildGrid();
+    brls::View* createCard(size_t idx);
     void cycleKiosk();
     bool allowInitialInput() const;
-    void playStream(const newpipe::StreamItem& item);
+    void playStream(size_t index);
     void openStream(const newpipe::StreamItem& item);
 
     BRLS_BIND(brls::Label, sourceLabel, "home/source");
@@ -39,8 +45,12 @@ private:
     newpipe::YouTubeCatalogService service_;
     std::vector<newpipe::Kiosk> kiosks_;
     std::vector<newpipe::StreamItem> items_;
+    std::string continuationToken_;
+    std::string activeFeedTitle_;
+    newpipe::GridLoadMoreState loadMoreState_;
     size_t kioskIndex_ = 0;
     bool initialLoadCompleted_ = false;
+    bool loadingMore_ = false;
     int initialLoadAttempts_ = 0;
     std::atomic<bool> interactionReady_{false};
 };

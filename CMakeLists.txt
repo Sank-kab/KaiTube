@@ -14,11 +14,11 @@ include(${BOREALIS_LIBRARY}/cmake/commonOption.cmake)
 include(${BOREALIS_LIBRARY}/cmake/toolchain.cmake)
 
 project(switch_newpipe
-    VERSION 0.0.2
+    VERSION 1.0.0
     LANGUAGES C CXX
 )
 
-set(KAITUBE_RELEASE "beta0.0.2")
+set(KAITUBE_RELEASE "1.0.0")
 set(PROJECT_AUTHOR "Sank-kab")
 set(PROJECT_ICON ${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/icon.jpg)
 # Stage Borealis defaults first, then the app overrides. Both resource backends
@@ -94,22 +94,44 @@ target_compile_options(${PROJECT_NAME} PRIVATE
 set(APP_PLATFORM_LIB "")
 if (PLATFORM_SWITCH)
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
+    pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+        libavformat
+        libavcodec
+        libavfilter
+        libswscale
+        libswresample
+        libavutil
+    )
     pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
     pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
     pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
-    get_target_property(MPV_LINK_LIBS PkgConfig::MPV INTERFACE_LINK_LIBRARIES)
-    if (MPV_LINK_LIBS)
-        set_property(TARGET PkgConfig::MPV PROPERTY INTERFACE_LINK_LIBRARIES
-            "${MPV_LINK_LIBS};mbedtls;mbedx509;mbedcrypto")
+    pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
+    get_target_property(FFMPEG_LINK_LIBS PkgConfig::FFMPEG INTERFACE_LINK_LIBRARIES)
+    if (FFMPEG_LINK_LIBS)
+        set_property(TARGET PkgConfig::FFMPEG PROPERTY INTERFACE_LINK_LIBRARIES
+            "${FFMPEG_LINK_LIBS};mbedtls;mbedx509;mbedcrypto;bz2;z")
+    else()
+        set_property(TARGET PkgConfig::FFMPEG PROPERTY INTERFACE_LINK_LIBRARIES
+            "mbedtls;mbedx509;mbedcrypto;bz2;z")
     endif()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE KAITUBE_HAS_WEBP=1)
     list(APPEND APP_PLATFORM_LIB
-        PkgConfig::MPV
+        PkgConfig::FFMPEG
         PkgConfig::SDL2
         PkgConfig::EGL
         PkgConfig::CURL
+        PkgConfig::WEBP
         GLESv2
     )
+else()
+    find_package(PkgConfig QUIET)
+    if (PkgConfig_FOUND)
+        pkg_check_modules(WEBP QUIET IMPORTED_TARGET libwebp)
+        if (WEBP_FOUND)
+            target_compile_definitions(${PROJECT_NAME} PRIVATE KAITUBE_HAS_WEBP=1)
+            list(APPEND APP_PLATFORM_LIB PkgConfig::WEBP)
+        endif()
+    endif()
 endif()
 
 target_link_libraries(${PROJECT_NAME} PRIVATE

@@ -2,6 +2,7 @@
 // Capture explicit abort() callers without allocating or using stdio locks.
 #include "newpipe/log_paths.h"
 #include <cstdint>
+#include <cstdlib>
 #include <fcntl.h>
 #include <unistd.h>
 #ifdef __SWITCH__
@@ -12,12 +13,25 @@ extern "C" char __start__[];
 extern "C" void __real_abort(void) __attribute__((noreturn));
 static int abort_fd = -1;
 
+static void close_abort_log_on_exit(void)
+{
+    if (abort_fd >= 0) {
+        close(abort_fd);
+        abort_fd = -1;
+    }
+}
+
 extern "C" void kaitubeInitAbortLog(void)
 {
+    if (abort_fd >= 0) {
+        close(abort_fd);
+        abort_fd = -1;
+    }
     abort_fd = open(KAITUBE_CRASH_LOG, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (abort_fd >= 0) {
         static const char ready[] = "Explicit abort trace ready. Hardware faults are not captured here.\n";
         (void)write(abort_fd, ready, sizeof(ready) - 1);
+        std::atexit(close_abort_log_on_exit);
     }
 }
 

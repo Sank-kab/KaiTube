@@ -3,14 +3,14 @@
 
 #include "activity/stream_feed_activity.hpp"
 #include "newpipe/i18n.hpp"
+#include "newpipe/image_loader.hpp"
 #include "newpipe/library_store.hpp"
 #include "newpipe/log.hpp"
 #include "newpipe/playback_helper.hpp"
 #include "newpipe/runtime.hpp"
 
 StreamDetailActivity::StreamDetailActivity(newpipe::StreamItem item)
-    : item_(std::move(item))
-    , service_() {
+    : item_(std::move(item)) {
 }
 
 void StreamDetailActivity::onContentAvailable() {
@@ -39,17 +39,64 @@ void StreamDetailActivity::onContentAvailable() {
         return true;
     });
 
+    if (this->playButton) {
+        this->playButton->registerClickAction([this](brls::View*) {
+            this->playStream();
+            return true;
+        });
+    }
+    if (this->channelButton) {
+        this->channelButton->registerClickAction([this](brls::View*) {
+            this->openChannelFeed();
+            return true;
+        });
+    }
+    if (this->relatedButton) {
+        this->relatedButton->registerClickAction([this](brls::View*) {
+            this->openRelatedFeed();
+            return true;
+        });
+    }
+    if (this->commentsButton) {
+        this->commentsButton->registerClickAction([this](brls::View*) {
+            this->openComments();
+            return true;
+        });
+    }
+    if (this->favoriteButton) {
+        this->favoriteButton->registerClickAction([this](brls::View*) {
+            this->toggleFavorite();
+            return true;
+        });
+    }
+
+    this->applyDetail(std::nullopt);
+    if (this->playButton) {
+        brls::Application::giveFocus(this->playButton);
+    }
     this->loadDetail();
 }
 
-void StreamDetailActivity::loadDetail() {
+void StreamDetailActivity::setSpinnerBusy(bool busy) {
+    if (busy) {
+        ++this->activeRequests_;
+    } else if (this->activeRequests_ > 0) {
+        --this->activeRequests_;
+    }
     if (this->spinner) {
-        this->spinner->setVisibility(brls::Visibility::VISIBLE);
+        this->spinner->setVisibility(
+            this->activeRequests_ > 0 ? brls::Visibility::VISIBLE : brls::Visibility::GONE);
+    }
+}
+
+void StreamDetailActivity::applyDetail(const std::optional<newpipe::StreamDetail>& detail) {
+    if (detail.has_value()) {
+        this->detail_ = detail;
+        this->item_ = detail->item;
     }
 
-    const auto detail = this->service_.get_stream_detail(this->item_.url);
-    if (detail.has_value()) {
-        this->item_ = detail->item;
+    if (this->thumbnailImage && !this->item_.thumbnail_url.empty()) {
+        newpipe::ImageLoader::instance().load(this->item_.thumbnail_url, this->thumbnailImage);
     }
 
     if (this->titleLabel) {
@@ -113,26 +160,49 @@ void StreamDetailActivity::loadDetail() {
             this->getContentView()->setActionAvailable(brls::BUTTON_Y, has_related);
             this->getContentView()->setActionAvailable(brls::BUTTON_LB, true);
         }
+        if (this->channelButton) {
+            this->channelButton->setState(
+                has_channel ? brls::ButtonState::ENABLED : brls::ButtonState::DISABLED);
+        }
+        if (this->relatedButton) {
+            this->relatedButton->setState(
+                has_related ? brls::ButtonState::ENABLED : brls::ButtonState::DISABLED);
+        }
     }
 
     this->updateFavoriteAction();
-    if (this->spinner) {
-        this->spinner->setVisibility(brls::Visibility::GONE);
-    }
+}
+
+void StreamDetailActivity::loadDetail() {
+    this->setSpinnerBusy(true);
+    const std::string url = this->item_.url;
+    newpipe::ui_job(
+        this->detail_life_,
+        [url]() {
+            newpipe::YouTubeCatalogService service;
+            auto detail = service.get_stream_detail(url);
+            return std::make_pair(std::move(detail), service.error_message());
+        },
+        [this](auto result, const std::string&) {
+            this->applyDetail(result.first);
+            this->setSpinnerBusy(false);
+        });
 }
 
 void StreamDetailActivity::updateFavoriteAction() {
+    const bool favorite = newpipe::LibraryStore::instance().is_favorite(this->item_.url);
+    const std::string label =
+        favorite ? newpipe::tr("detail/unfavorite_action")
+                 : newpipe::tr("detail/favorite_action");
     if (this->getContentView()) {
-        const bool favorite = newpipe::LibraryStore::instance().is_favorite(this->item_.url);
-        this->getContentView()->updateActionHint(
-            brls::BUTTON_RB,
-            favorite ? newpipe::tr("detail/unfavorite_action")
-                     : newpipe::tr("detail/favorite_action"));
+        this->getContentView()->updateActionHint(brls::BUTTON_RB, label);
+    }
+    if (this->favoriteButton) {
+        this->favoriteButton->setText(label);
     }
 }
 
-void StreamDetailActivity::playStream() {
-    const auto detail = this->service_.get_stream_detail(this->item_.url);
+void StreamDetailActivity::launchPlayback(const std::optional<newpipe::StreamDetail>& detail) {
     const auto request = newpipe::build_playback_request(this->item_, detail);
     if (!request.has_value()) {
         brls::Application::notify(newpipe::tr("detail/playback_url_failed"));
@@ -142,84 +212,170 @@ void StreamDetailActivity::playStream() {
     const newpipe::StreamItem history_item = detail.has_value() ? detail->item : this->item_;
     std::string ignored_error;
     newpipe::LibraryStore::instance().add_history(history_item, &ignored_error);
+    if (detail.has_value() && !detail->related_items.empty()) {
+        newpipe::set_autoplay_queue(detail->related_items, 0);
+    } else {
+        newpipe::clear_autoplay_queue();
+    }
     newpipe::request_playback(*request);
 }
 
-void StreamDetailActivity::openChannelFeed() {
-    const auto feed = this->service_.get_channel_feed(this->item_);
-    if (!feed.has_value()) {
-        brls::Application::notify(
-            this->service_.error_message().empty() ? newpipe::tr("detail/channel_load_failed")
-                                                   : this->service_.error_message());
+void StreamDetailActivity::playStream() {
+    if (this->detail_.has_value()) {
+        this->launchPlayback(this->detail_);
         return;
     }
 
-    brls::Application::pushActivity(new StreamFeedActivity(feed->kiosk.title, feed->items));
+    // Launch immediately when the item already has a playable video URL instead
+    // of blocking on a redundant get_stream_detail() network round-trip.
+    if (newpipe::build_playback_request(this->item_, std::nullopt).has_value()) {
+        this->launchPlayback(std::nullopt);
+        return;
+    }
+
+    this->setSpinnerBusy(true);
+    const std::string url = this->item_.url;
+    newpipe::ui_job(
+        this->action_life_,
+        [url]() {
+            newpipe::YouTubeCatalogService service;
+            auto detail = service.get_stream_detail(url);
+            return std::make_pair(std::move(detail), service.error_message());
+        },
+        [this](auto result, const std::string&) {
+            this->setSpinnerBusy(false);
+            if (result.first.has_value()) {
+                this->applyDetail(result.first);
+            }
+            this->launchPlayback(result.first);
+        });
+}
+
+void StreamDetailActivity::openChannelFeed() {
+    this->setSpinnerBusy(true);
+    const newpipe::StreamItem item = this->item_;
+    newpipe::ui_job(
+        this->action_life_,
+        [item]() {
+            newpipe::YouTubeCatalogService service;
+            auto feed = service.get_channel_feed(item);
+            return std::make_pair(std::move(feed), service.error_message());
+        },
+        [this](auto result, const std::string& exception) {
+            this->setSpinnerBusy(false);
+            const auto& feed = result.first;
+            const std::string err = exception.empty() ? result.second : exception;
+            if (!feed.has_value()) {
+                brls::Application::notify(
+                    err.empty() ? newpipe::tr("detail/channel_load_failed") : err);
+                return;
+            }
+            brls::Application::pushActivity(new StreamFeedActivity(feed->kiosk.title, feed->items));
+        });
 }
 
 void StreamDetailActivity::openRelatedFeed() {
-    const auto feed = this->service_.get_related_feed(this->item_);
-    if (!feed.has_value()) {
-        brls::Application::notify(
-            this->service_.error_message().empty() ? newpipe::tr("detail/related_load_failed")
-                                                   : this->service_.error_message());
+    if (this->detail_.has_value() && !this->detail_->related_items.empty()) {
+        brls::Application::pushActivity(
+            new StreamFeedActivity(newpipe::tr("detail/related_action"), this->detail_->related_items));
         return;
     }
 
-    brls::Application::pushActivity(new StreamFeedActivity(feed->kiosk.title, feed->items));
+    this->setSpinnerBusy(true);
+    const newpipe::StreamItem item = this->item_;
+    newpipe::ui_job(
+        this->action_life_,
+        [item]() {
+            newpipe::YouTubeCatalogService service;
+            auto feed = service.get_related_feed(item);
+            return std::make_pair(std::move(feed), service.error_message());
+        },
+        [this](auto result, const std::string& exception) {
+            this->setSpinnerBusy(false);
+            const auto& feed = result.first;
+            const std::string err = exception.empty() ? result.second : exception;
+            if (!feed.has_value()) {
+                brls::Application::notify(
+                    err.empty() ? newpipe::tr("detail/related_load_failed") : err);
+                return;
+            }
+            brls::Application::pushActivity(new StreamFeedActivity(feed->kiosk.title, feed->items));
+        });
 }
 
 void StreamDetailActivity::openExtrasMenu() {
     auto* dialog = new brls::Dialog(newpipe::tr("detail/extras_title"));
 
     if (this->item_.url.find("list=") != std::string::npos) {
-        dialog->addButton(newpipe::tr("detail/playlist_action"), [this, dialog]() {
-            dialog->close();
+        dialog->addButton(newpipe::tr("detail/playlist_action"), [this]() {
             this->openPlaylistFeed();
         });
     }
 
-    dialog->addButton(newpipe::tr("detail/comments_action"), [this, dialog]() {
-        dialog->close();
+    dialog->addButton(newpipe::tr("detail/comments_action"), [this]() {
         this->openComments();
     });
-    dialog->addButton(newpipe::tr("common/close"), [dialog]() { dialog->close(); });
+    dialog->addButton(newpipe::tr("common/close"), []() {});
     dialog->setCancelable(true);
     dialog->open();
 }
 
 void StreamDetailActivity::openPlaylistFeed() {
-    const auto feed = this->service_.get_playlist_feed(this->item_);
-    if (!feed.has_value()) {
-        brls::Application::notify(
-            this->service_.error_message().empty() ? newpipe::tr("detail/playlist_load_failed")
-                                                   : this->service_.error_message());
-        return;
-    }
+    this->setSpinnerBusy(true);
+    const newpipe::StreamItem item = this->item_;
+    newpipe::ui_job(
+        this->action_life_,
+        [item]() {
+            newpipe::YouTubeCatalogService service;
+            auto feed = service.get_playlist_feed(item);
+            return std::make_pair(std::move(feed), service.error_message());
+        },
+        [this](auto result, const std::string& exception) {
+            this->setSpinnerBusy(false);
+            const auto& feed = result.first;
+            const std::string err = exception.empty() ? result.second : exception;
+            if (!feed.has_value()) {
+                brls::Application::notify(
+                    err.empty() ? newpipe::tr("detail/playlist_load_failed") : err);
+                return;
+            }
 
-    std::string title = feed->kiosk.title;
-    if (title.empty() || title == "재생목록" || title == "Playlist") {
-        title = newpipe::tr("detail/playlist_action");
-    }
+            std::string title = feed->kiosk.title;
+            if (title.empty() || title == "재생목록" || title == "Playlist") {
+                title = newpipe::tr("detail/playlist_action");
+            }
 
-    brls::Application::pushActivity(new StreamFeedActivity(title, feed->items));
+            brls::Application::pushActivity(new StreamFeedActivity(title, feed->items));
+        });
 }
 
 void StreamDetailActivity::openComments() {
-    const auto page = this->service_.get_comments(this->item_);
-    if (!page.has_value()) {
-        brls::Application::notify(
-            this->service_.error_message().empty() ? newpipe::tr("detail/comments_load_failed")
-                                                   : this->service_.error_message());
-        return;
-    }
+    this->setSpinnerBusy(true);
+    const newpipe::StreamItem item = this->item_;
+    newpipe::ui_job(
+        this->action_life_,
+        [item]() {
+            newpipe::YouTubeCatalogService service;
+            auto page = service.get_comments(item);
+            return std::make_pair(std::move(page), service.error_message());
+        },
+        [this](auto result, const std::string& exception) {
+            this->setSpinnerBusy(false);
+            const auto& page = result.first;
+            const std::string err = exception.empty() ? result.second : exception;
+            if (!page.has_value()) {
+                brls::Application::notify(
+                    err.empty() ? newpipe::tr("detail/comments_load_failed") : err);
+                return;
+            }
 
-    std::string title = page->title;
-    if (title.empty() || title == "댓글" || title == "Comments") {
-        title = newpipe::tr("comments/title");
-    }
+            std::string title = page->title;
+            if (title.empty() || title == "댓글" || title == "Comments") {
+                title = newpipe::tr("comments/title");
+            }
 
-    brls::Application::pushActivity(new CommentFeedActivity(title, page->items));
+            brls::Application::pushActivity(new CommentFeedActivity(title, page->items));
+        });
 }
 
 void StreamDetailActivity::toggleFavorite() {

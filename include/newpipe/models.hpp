@@ -36,15 +36,30 @@ struct CommentItem {
     bool is_verified = false;
 };
 
+struct SponsorSegment {
+    double start = 0.0;
+    double end = 0.0;
+    std::string category;
+};
+
+struct PlaylistSummary {
+    std::string id;
+    std::string title;
+    std::string thumbnail_url;
+    std::string video_count_text;
+};
+
 struct HomeFeed {
     Kiosk kiosk;
     std::vector<StreamItem> items;
+    std::string continuation_token;
 };
 
 struct SearchResults {
     std::string query;
     std::vector<StreamItem> items;
     bool used_fallback = false;
+    std::string continuation_token;
 };
 
 struct StreamDetail {

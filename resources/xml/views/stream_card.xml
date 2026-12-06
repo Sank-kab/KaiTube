@@ -1,53 +1,93 @@
 <brls:Box
-    width="31.5%"
+    width="31.3%"
     height="auto"
     axis="column"
-    marginRight="14"
-    paddingLeft="8"
-    paddingRight="8"
+    marginRight="16"
+    paddingLeft="10"
+    paddingRight="10"
     paddingTop="10"
-    paddingBottom="14"
+    paddingBottom="12"
     focusable="true"
-    cornerRadius="12"
-    backgroundColor="#101621">
+    clipsToBounds="true"
+    cornerRadius="14"
+    highlightCornerRadius="14"
+    backgroundColor="#141B29"
+    borderColor="#222E44"
+    borderThickness="1">
 
-    <brls:Image
-        id="stream/thumbnail"
+    <brls:Box
         width="auto"
-        height="144"
-        scalingType="fit"
-        cornerRadius="8"
-        marginBottom="10" />
+        height="152"
+        cornerRadius="10"
+        clipsToBounds="true"
+        backgroundColor="#0C111C"
+        marginBottom="10">
+
+        <brls:Image
+            id="stream/thumbnail"
+            width="100%"
+            height="100%"
+            scalingType="fill"
+            cornerRadius="10" />
+
+        <brls:Box
+            id="stream/badge_box"
+            width="auto"
+            height="auto"
+            positionType="absolute"
+            positionBottom="8"
+            positionRight="8"
+            cornerRadius="6"
+            clipsToBounds="true"
+            paddingLeft="8"
+            paddingRight="8"
+            paddingTop="3"
+            paddingBottom="3"
+            backgroundColor="#0A0F1AD9">
+            <brls:Label
+                id="stream/badge_label"
+                width="auto"
+                height="auto"
+                fontSize="12"
+                singleLine="true"
+                textColor="#FFFFFF" />
+        </brls:Box>
+    </brls:Box>
 
     <brls:Label
         id="stream/title"
         width="auto"
         height="auto"
-        fontSize="17"
-        textColor="#FFFFFF" />
+        fontSize="15"
+        lineHeight="1.25"
+        textColor="#F5F7FC" />
 
     <brls:Label
         id="stream/channel"
         width="auto"
         height="auto"
-        fontSize="14"
-        textColor="#BDC7D9"
-        marginTop="3" />
+        fontSize="13"
+        singleLine="true"
+        textColor="#9AA8C2"
+        marginTop="5" />
 
-    <brls:Box width="auto" height="auto" axis="row" marginTop="2" justifyContent="spaceBetween">
+    <brls:Box width="auto" height="auto" axis="row" marginTop="4" justifyContent="spaceBetween" clipsToBounds="true">
         <brls:Label
             id="stream/left_meta"
             width="auto"
             height="auto"
             fontSize="12"
-            textColor="#8593AB" />
+            singleLine="true"
+            marginRight="8"
+            textColor="#7B8BA6" />
 
         <brls:Label
             id="stream/right_meta"
             width="auto"
             height="auto"
             fontSize="12"
-            textColor="#8593AB" />
+            singleLine="true"
+            textColor="#7B8BA6" />
     </brls:Box>
 
 </brls:Box>

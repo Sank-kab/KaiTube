@@ -1,28 +1,42 @@
-#include "newpipe/ui_text.hpp"
 #pragma once
 
+#include <cstdio>
 #include <optional>
-#include <borealis.hpp>
-#include "view/tab_focus.hpp"
-#include "newpipe/runtime.hpp"
-#include "newpipe/resume_store.hpp"
-#include "newpipe/image_loader.hpp"
 #include <string>
 
+#include <borealis.hpp>
+
+#include "newpipe/image_loader.hpp"
 #include "newpipe/models.hpp"
+#include "newpipe/resume_store.hpp"
+#include "newpipe/runtime.hpp"
 #include "newpipe/switch_player.hpp"
+#include "newpipe/ui_text.hpp"
+#include "view/tab_focus.hpp"
 
 namespace newpipe {
+
+inline std::string format_resume_time(double seconds) {
+    const int total = seconds > 0.0 ? static_cast<int>(seconds) : 0;
+    char buf[32];
+    if (total >= 3600) {
+        std::snprintf(buf, sizeof(buf), "%d:%02d:%02d",
+                      total / 3600, (total % 3600) / 60, total % 60);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%d:%02d", total / 60, total % 60);
+    }
+    return buf;
+}
 
 inline void request_playback(PlaybackRequest request) {
  const double saved=resume_position(request.url);
  auto launch=[](PlaybackRequest r){restore_video_focus=true;queue_playback(std::move(r));brls::Application::quit();};
  if(saved<10){launch(request);return;}
- char time[32];std::snprintf(time,sizeof(time),"%d:%02d",(int)saved/60,(int)saved%60);
+ const std::string time = format_resume_time(saved);
  auto* d=new brls::Dialog(std::string(newpipe::ui("Riprendere da "))+time+"?");
- d->addButton(newpipe::ui("Riprendi"),[d,request,saved,launch]() mutable {d->close();request.start_seconds=saved;launch(request);});
- d->addButton(newpipe::ui("Ricomincia"),[d,request,launch]{d->close();save_resume(request.url,0,0);launch(request);});
- d->addButton(newpipe::ui("Annulla"),[d]{d->close();});d->open();
+ d->addButton(newpipe::ui("Riprendi"),[request,saved,launch]() mutable {request.start_seconds=saved;launch(request);});
+ d->addButton(newpipe::ui("Ricomincia"),[request,launch]{save_resume(request.url,0,0);launch(request);});
+ d->addButton(newpipe::ui("Annulla"),[]{});d->open();
 }
 inline std::optional<PlaybackRequest> build_playback_request(
     const StreamItem& item,

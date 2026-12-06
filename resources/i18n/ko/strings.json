@@ -48,9 +48,9 @@
   "subscriptions": {
     "session_action": "세션",
     "session_load_failed": "세션 로드 실패",
-    "session_load_failed_body": "세션 파일을 지우고 다시 가져오거나 RB로 새 쿠키를 입력하세요.",
+    "session_load_failed_body": "R 버튼을 눌러 YouTube TV(QR / 코드)로 다시 로그인하거나 SD 카드에서 인증 파일을 가져오세요.",
     "feed_load_failed": "구독 피드를 불러오지 못했습니다",
-    "feed_load_failed_body": "세션은 저장되어 있지만 YouTube가 피드를 돌려주지 않았습니다.\nRB로 인증 파일을 다시 불러오거나 다른 계정 쿠키를 넣어보세요.",
+    "feed_load_failed_body": "세션이 저장되어 있지만 YouTube에서 피드를 반환하지 않았습니다.\nR 버튼을 눌러 YouTube TV(QR / 코드)로 다시 로그인하세요.",
     "current_source": "현재 소스:\n{}",
     "session_prefix": "세션: {}",
     "controls": "A 재생 • Y 정보 • X 새로고침 • RB 세션",
@@ -94,7 +94,7 @@
       "save_failed": "언어 저장 실패",
       "saved": "언어를 저장했습니다. 앱을 다시 실행하면 전체에 반영됩니다.",
       "options": {
-        "auto": "시스템 기본값",
+        "auto": "시스템 기본",
         "korean": "한국어",
         "english": "영어"
       }
@@ -104,7 +104,9 @@
       "save_failed": "재생 품질 저장 실패",
       "saved": "재생 품질 설정을 저장했습니다",
       "options": {
-        "best": "Best (독 1080p / 휴대 720p)",
+        "best": "자동 (1080p / 4K)",
+        "uhd_2160": "4K (2160p)",
+        "hd_1440": "1440p",
         "hd_1080": "1080p",
         "hd_720": "720p",
         "low_320": "360p"
@@ -133,7 +135,7 @@
       "disabled": "짧은 영상을 다시 표시합니다"
     },
     "session": {
-      "title": "YouTube 쿠키",
+      "title": "YouTube 계정",
       "load_failed": "세션 로드 실패",
       "saved": "저장됨",
       "signed_out": "로그인 안 됨",
@@ -146,10 +148,41 @@
     },
     "storage": {
       "title": "저장 위치",
-      "detail": "설정/세션/라이브러리 파일",
+      "detail": "데이터 경로",
       "dialog": {
         "body": "설정:\n{}\n\nGoogle 계정:\n{}\n\nGoogle 클라이언트 설정:\n{}\n\n라이브러리:\n{}"
       }
+    },
+    "reset_title": "기본값 재설정",
+    "reset_confirm": "모든 설정을 기본값으로 복원할까요?",
+    "sections": {
+      "general": "일반",
+      "playback": "재생",
+      "account": "계정",
+      "advanced": "고급"
+    },
+    "playback_speed": {
+      "title": "재생 속도",
+      "save_failed": "재생 속도를 저장하지 못했습니다",
+      "saved": "기본 재생 속도가 저장되었습니다"
+    },
+    "sponsorblock": {
+      "title": "SponsorBlock",
+      "save_failed": "SponsorBlock 설정을 저장하지 못했습니다",
+      "enabled": "SponsorBlock이 활성화되었습니다",
+      "disabled": "SponsorBlock이 비활성화되었습니다"
+    },
+    "autoplay": {
+      "title": "자동 재생",
+      "save_failed": "자동 재생 설정을 저장하지 못했습니다",
+      "enabled": "자동 재생이 활성화되었습니다",
+      "disabled": "자동 재생이 비활성화되었습니다"
+    },
+    "debug_logging": {
+      "title": "디버그 로그 (SD)",
+      "save_failed": "디버그 로그 설정을 저장하지 못했습니다",
+      "enabled": "디버그 로그가 활성화되었습니다",
+      "disabled": "디버그 로그가 비활성화되었습니다"
     }
   },
   "detail": {
@@ -158,7 +191,7 @@
     "related_action": "연관",
     "more_action": "더보기",
     "favorite_action": "즐겨찾기",
-    "unfavorite_action": "즐겨찾기 해제",
+    "unfavorite_action": "해제",
     "default_title": "영상 정보",
     "no_description": "설명이 아직 없습니다.",
     "status_play": "A 재생",

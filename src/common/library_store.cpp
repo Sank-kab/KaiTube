@@ -2,6 +2,8 @@
 #include "newpipe/library_store.hpp"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 
@@ -66,13 +68,53 @@ bool read_text_file(const std::string& path, std::string& out) {
 }
 
 bool write_text_file(const std::string& path, const std::string& contents) {
-    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    const std::string temporary = path + ".tmp";
+    const std::string backup = path + ".bak";
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output.good()) {
+        logf("library-save: open temporary failed errno=%d", errno);
         return false;
     }
-
     output.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-    return output.good();
+    output.flush();
+    bool ok = output.good();
+    output.close();
+    ok = ok && !output.fail();
+    if (!ok) {
+        logf("library-save: write/close failed errno=%d", errno);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) == 0) {
+        std::remove(backup.c_str());
+        return true;
+    }
+    const int first_error = errno;
+    std::string old_contents;
+    if (!read_text_file(path, old_contents)) {
+        logf("library-save: commit failed errno=%d", first_error);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::remove(backup.c_str()) != 0 && errno != ENOENT) {
+        logf("library-save: stale backup removal failed errno=%d", errno);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::rename(path.c_str(), backup.c_str()) != 0) {
+        logf("library-save: backup rename failed errno=%d", errno);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) != 0) {
+        const int commit_error = errno;
+        const int rollback = std::rename(backup.c_str(), path.c_str());
+        logf("library-save: replacement failed errno=%d rollback=%d", commit_error, rollback);
+        std::remove(temporary.c_str());
+        return false;
+    }
+    std::remove(backup.c_str());
+    return true;
 }
 
 void upsert_front(std::vector<StreamItem>& items, const StreamItem& item, size_t limit) {
@@ -112,7 +154,8 @@ bool LibraryStore::load(std::string* error_message) {
     }
 
     std::string raw;
-    if (!read_text_file(default_library_store_path(), raw)) {
+    if (!read_text_file(default_library_store_path(), raw)
+        && !read_text_file(default_library_store_path() + ".bak", raw)) {
         this->loaded_ = true;
         this->history_items_.clear();
         this->favorite_items_.clear();
@@ -255,28 +298,29 @@ bool LibraryStore::clear_favorites(std::string* error_message) {
 }
 
 bool LibraryStore::ensure_loaded(std::string* error_message) {
-    if (this->loaded_) {
-        if (error_message) {
-            error_message->clear();
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        if (this->loaded_) {
+            if (error_message) {
+                error_message->clear();
+            }
+            return true;
         }
-        return true;
     }
     return this->load(error_message);
 }
 
 bool LibraryStore::persist(std::string* error_message) {
+    std::lock_guard<std::mutex> lock(this->mutex_);
     json root;
-    {
-        std::lock_guard<std::mutex> lock(this->mutex_);
-        root["history"] = json::array();
-        for (const auto& item : this->history_items_) {
-            root["history"].push_back(serialize_stream_item(item));
-        }
+    root["history"] = json::array();
+    for (const auto& item : this->history_items_) {
+        root["history"].push_back(serialize_stream_item(item));
+    }
 
-        root["favorites"] = json::array();
-        for (const auto& item : this->favorite_items_) {
-            root["favorites"].push_back(serialize_stream_item(item));
-        }
+    root["favorites"] = json::array();
+    for (const auto& item : this->favorite_items_) {
+        root["favorites"].push_back(serialize_stream_item(item));
     }
 
     if (!write_text_file(default_library_store_path(), root.dump(2))) {

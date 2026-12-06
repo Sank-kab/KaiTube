@@ -10,6 +10,7 @@
 #include "newpipe/models.hpp"
 #include "newpipe/youtube_catalog_service.hpp"
 #include "view/auto_tab_frame.hpp"
+#include "view/tab_focus.hpp"
 
 class SubscriptionsTab : public AttachedView {
 public:
@@ -21,14 +22,15 @@ public:
     static brls::View* create() { return new SubscriptionsTab(); }
 
 private:
-    void refresh();
+    void refresh(bool forceRefresh = false);
+    void loadMore();
     void buildGrid();
+    brls::View* createCard(size_t idx);
     void clearGrid();
     void showSignedOutState();
     void openSessionDialog();
-    void handleManualCookieInput(const std::string& text);
     bool allowInitialInput() const;
-    void playStream(const newpipe::StreamItem& item);
+    void playStream(size_t index);
     void openStream(const newpipe::StreamItem& item);
 
     BRLS_BIND(brls::Label, statusLabel, "subscriptions/status");
@@ -40,5 +42,9 @@ private:
     std::shared_ptr<newpipe::UiLifetime> life_ = std::make_shared<newpipe::UiLifetime>();
     newpipe::YouTubeCatalogService service_;
     std::vector<newpipe::StreamItem> items_;
+    std::string continuationToken_;
+    std::string feedTitle_;
+    newpipe::GridLoadMoreState loadMoreState_;
+    bool loadingMore_ = false;
     std::atomic<bool> interactionReady_{false};
 };

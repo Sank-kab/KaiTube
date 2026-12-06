@@ -1,9 +1,14 @@
 {
-  "version": "20261114",
-  "sha256": "f24d5773b1ee1c2b19317f57e8ae54a60fcdcefe493a0e495297c241c4912f59",
-  "components": [
-    "libounce 9382b1ec48ac",
-    "ouncevk f5afcd27a98d",
-    "kaihen eb81e1912586"
-  ]
+  "distribution": "pacman",
+  "repo_name": "ounce",
+  "repo_url": "https://pkg.ouncebrew.org",
+  "signing_key": "DFEAE7FA965D1E6C0D41D4D75DB9FDBFA4A4DE29",
+  "linking": "static",
+  "version": "20261201",
+  "packages": {
+    "devkitA64": "r30",
+    "libounce": "20261127",
+    "ouncevk": "20261123.1",
+    "libkaihen": "20261201.1"
+  }
 }

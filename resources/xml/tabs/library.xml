@@ -2,36 +2,55 @@
     width="auto"
     height="auto"
     axis="column"
-    paddingTop="24"
-    paddingLeft="42"
-    paddingRight="42">
+    paddingTop="22"
+    paddingLeft="36"
+    paddingRight="36"
+    backgroundColor="#0A0F1A">
 
-    <brls:Label text="@i18n/app/library" fontSize="40" textColor="#F5F7FC" marginBottom="6" />
-    <brls:Label text="@i18n/library/controls" fontSize="16" textColor="#96A5BD" marginBottom="20" />
-
-    <brls:Label
-        id="library/status"
+    <brls:Box
         width="auto"
         height="auto"
-        text="@i18n/app/library"
-        fontSize="17"
-        textColor="#BDC7D9"
-        marginBottom="8" />
+        axis="row"
+        alignItems="center"
+        justifyContent="spaceBetween"
+        marginBottom="10">
+        <brls:Label text="@i18n/app/library" fontSize="34" textColor="#F5F7FC" singleLine="true" />
+        <brls:Box
+            width="auto"
+            height="auto"
+            cornerRadius="12"
+            paddingLeft="12"
+            paddingRight="12"
+            paddingTop="5"
+            paddingBottom="5"
+            backgroundColor="#1A2438"
+            borderColor="#2B3B59"
+            borderThickness="1">
+            <brls:Label
+                id="library/status"
+                width="auto"
+                height="auto"
+                text="@i18n/app/library"
+                fontSize="14"
+                textColor="#D6E0F5"
+                singleLine="true" />
+        </brls:Box>
+    </brls:Box>
 
     <brls:Label
         id="library/body"
         width="auto"
         height="auto"
-        lineHeight="1.55"
+        lineHeight="1.5"
         text="@i18n/library/controls"
-        fontSize="18"
-        textColor="#96A5BD"
-        marginBottom="12" />
+        fontSize="15"
+        textColor="#9AA8C2"
+        marginBottom="14" />
 
     <brls:ProgressSpinner
         id="library/spinner"
         width="auto"
-        height="80"
+        height="64"
         visibility="gone" />
 
     <brls:ScrollingFrame scrollingBehavior="centered"

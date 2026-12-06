@@ -2,9 +2,16 @@
 #include "newpipe/captions.hpp"
 #include "nlohmann/json.hpp"
 #include <algorithm>
+#include <cctype>
 #include <regex>
 #include <sstream>
 namespace newpipe {
+namespace {
+bool has_visible_text(const std::string &s) {
+  return std::any_of(s.begin(), s.end(),
+                     [](unsigned char ch) { return !std::isspace(ch); });
+}
+} // namespace
 std::string caption_url_with_format(const std::string &url,
                                     const std::string &format) {
   auto q = url.find('?');
@@ -35,18 +42,19 @@ std::vector<CaptionCue> parse_captions(const std::string &text) {
       cue.end = cue.start + e.value("dDurationMs", 3000.0) / 1000.0;
       for (const auto &s : e["segs"])
         cue.text += s.value("utf8", "");
-      if (!cue.text.empty() && cue.end > cue.start)
+      if (has_visible_text(cue.text) && cue.end > cue.start)
         out.push_back(std::move(cue));
     }
   } else {
     static const std::regex timing(
         R"((?:(\d+):)?(\d\d):(\d\d)[.,](\d\d\d)\s+-->\s+(?:(\d+):)?(\d\d):(\d\d)[.,](\d\d\d))");
+    static const std::regex tag_regex("<[^>]*>");
     std::istringstream stream(text);
     std::string line;
     CaptionCue cue;
     bool reading = false;
     auto push = [&] {
-      if (reading && !cue.text.empty() && cue.end > cue.start)
+      if (reading && has_visible_text(cue.text) && cue.end > cue.start)
         out.push_back(cue);
       reading = false;
     };
@@ -68,7 +76,7 @@ std::vector<CaptionCue> parse_captions(const std::string &text) {
       } else if (line.empty())
         push();
       else if (reading) {
-        line = std::regex_replace(line, std::regex("<[^>]*>"), "");
+        line = std::regex_replace(line, tag_regex, "");
         cue.text += (cue.text.empty() ? "" : "\n") + line;
       }
     }
@@ -81,12 +89,41 @@ std::vector<CaptionCue> parse_captions(const std::string &text) {
   return out;
 }
 std::string caption_at(const std::vector<CaptionCue> &cues, double time) {
-  auto it = std::upper_bound(
+  auto end_it = std::upper_bound(
       cues.begin(), cues.end(), time,
       [](double t, const CaptionCue &c) { return t < c.start; });
-  if (it == cues.begin())
+  if (end_it == cues.begin())
     return {};
-  --it;
-  return time < it->end ? it->text : std::string{};
+  std::vector<const std::string *> active;
+  auto it = end_it;
+  int checked = 0;
+  while (it != cues.begin() && checked < 64) {
+    --it;
+    ++checked;
+    if (time < it->end && !it->text.empty()) {
+      active.push_back(&it->text);
+    }
+  }
+  if (active.empty())
+    return {};
+  std::reverse(active.begin(), active.end());
+  std::string result;
+  for (const std::string *text : active) {
+    if (!result.empty()) {
+      if (*text == result ||
+          (text->size() > result.size() && text->rfind(result, 0) == 0)) {
+        result = *text;
+        continue;
+      }
+      if (result.size() >= text->size() &&
+          result.compare(result.size() - text->size(), text->size(), *text) ==
+              0) {
+        continue;
+      }
+      result += '\n';
+    }
+    result += *text;
+  }
+  return result;
 }
 } // namespace newpipe

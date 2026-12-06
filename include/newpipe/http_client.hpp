@@ -20,6 +20,12 @@ struct HttpHeader {
     std::string value;
 };
 
+struct HttpResponse {
+    long status_code = 0;
+    std::string body;
+    bool transport_ok = false;
+};
+
 class HttpClient {
 public:
     virtual ~HttpClient() = default;
@@ -32,6 +38,17 @@ public:
         const std::string& url,
         const std::string& body,
         const std::vector<HttpHeader>& headers = {}) = 0;
+
+    virtual HttpResponse post_raw(
+        const std::string& url,
+        const std::string& body,
+        const std::vector<HttpHeader>& headers = {}) {
+        auto result = post(url, body, headers);
+        if (result.has_value()) {
+            return HttpResponse{200, std::move(*result), true};
+        }
+        return HttpResponse{0, {}, false};
+    }
 };
 
 class HttpsHttpClient final : public HttpClient {
@@ -44,6 +61,18 @@ public:
         const std::string& url,
         const std::string& body,
         const std::vector<HttpHeader>& headers = {}) override;
+
+    HttpResponse post_raw(
+        const std::string& url,
+        const std::string& body,
+        const std::vector<HttpHeader>& headers = {}) override;
 };
+
+// Explicitly closes the calling thread's pooled CURL handle.
+void cleanup_thread_http_client();
+
+// Cancels in-flight HTTP requests, closes the calling thread's pooled CURL
+// handle, and cleans up global libcurl state before process/socketExit teardown.
+void shutdown_http_client();
 
 }  // namespace newpipe

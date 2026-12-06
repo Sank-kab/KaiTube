@@ -23,7 +23,7 @@ private:
     std::shared_ptr<newpipe::UiLifetime> life_=std::make_shared<newpipe::UiLifetime>();
     void buildGrid();
     bool allowInitialInput() const;
-    void playStream(const newpipe::StreamItem& item);
+    void playStream(size_t index);
     void openStream(const newpipe::StreamItem& item);
 
     std::string title_;

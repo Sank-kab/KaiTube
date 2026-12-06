@@ -1,8 +1,16 @@
-#include "newpipe/ui_text.hpp"
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "newpipe/switch_player.hpp"
+#include "newpipe/http_client.hpp"
+#include "newpipe/i18n.hpp"
+#include "newpipe/log.hpp"
 #include "newpipe/native_player.hpp"
 #include "newpipe/native_text.hpp"
-#include "newpipe/http_client.hpp"
+#include "newpipe/settings_store.hpp"
+#include "newpipe/ui_text.hpp"
+#include "newpipe/ump.hpp"
+#include "newpipe/youtube_catalog_service.hpp"
+#include "newpipe/youtube_resolver.hpp"
+
 extern "C" {
 #include <libavformat/avio.h>
 #include <libavutil/error.h>
@@ -12,15 +20,12 @@ extern "C" {
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <clocale>
-#include <cerrno>
-#include <ctime>
-#include <exception>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
-#include <chrono>
-#include <condition_variable>
+#include <exception>
 #include <fcntl.h>
 #include <mutex>
 #include <optional>
@@ -34,18 +39,7 @@ extern "C" {
 
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
-#include <SDL2/SDL_opengles2.h>
 #include <curl/curl.h>
-#include <mpv/client.h>
-#include <mpv/render.h>
-#include <mpv/render_gl.h>
-#include <mpv/stream_cb.h>
-
-#include "newpipe/i18n.hpp"
-#include "newpipe/log.hpp"
-#include "newpipe/ump.hpp"
-#include "newpipe/youtube_resolver.hpp"
-#include "newpipe/settings_store.hpp"
 
 namespace newpipe {
 namespace {
@@ -53,15 +47,12 @@ namespace {
 constexpr const char* kUserAgent =
     "Mozilla/5.0 (Nintendo Switch; Switch-NewPipe)";
 constexpr const char* kDownloadUserAgent =
-    "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
+    "com.google.android.youtube/20.42.38 (Linux; U; Android 14) gzip";
 constexpr const char* kUmpDownloadUserAgent =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 "
     "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
-constexpr const char* kProtocolPrefix = "switchcache://";
-constexpr float kPi = 3.14159265f;
-constexpr size_t kInitialStreamBufferBytes = 256 * 1024;
-constexpr double kShortSeekSeconds = 10.0;
-constexpr double kLongSeekSeconds = 60.0;
+constexpr size_t kInitialStreamBufferBytes = 96 * 1024;
+constexpr size_t kMinInitialStreamBufferBytes = 64 * 1024;
 
 std::string translate_loading_text(const std::string& value) {
     if (value == "RESOLVING YOUTUBE STREAM") {
@@ -95,121 +86,9 @@ struct StreamSession {
     std::shared_ptr<std::atomic_bool> cancelled;
 };
 
-struct FileDownloadContext {
-    int fd = -1;
-    size_t offset = 0;
-    std::atomic<size_t>* progress = nullptr;
-};
-
 struct CurlByteBuffer {
     std::vector<uint8_t> bytes;
 };
-
-struct Glyph {
-    char ch;
-    std::array<const char*, 7> rows;
-};
-
-constexpr std::array<const char*, 7> kBlankRows = {
-    "00000",
-    "00000",
-    "00000",
-    "00000",
-    "00000",
-    "00000",
-    "00000",
-};
-
-constexpr Glyph kGlyphs[] = {
-    {'A', {"01110", "10001", "10001", "11111", "10001", "10001", "10001"}},
-    {'B', {"11110", "10001", "10001", "11110", "10001", "10001", "11110"}},
-    {'C', {"01110", "10001", "10000", "10000", "10000", "10001", "01110"}},
-    {'D', {"11100", "10010", "10001", "10001", "10001", "10010", "11100"}},
-    {'E', {"11111", "10000", "10000", "11110", "10000", "10000", "11111"}},
-    {'F', {"11111", "10000", "10000", "11110", "10000", "10000", "10000"}},
-    {'G', {"01110", "10001", "10000", "10111", "10001", "10001", "01110"}},
-    {'H', {"10001", "10001", "10001", "11111", "10001", "10001", "10001"}},
-    {'I', {"11111", "00100", "00100", "00100", "00100", "00100", "11111"}},
-    {'J', {"00111", "00010", "00010", "00010", "00010", "10010", "01100"}},
-    {'K', {"10001", "10010", "10100", "11000", "10100", "10010", "10001"}},
-    {'L', {"10000", "10000", "10000", "10000", "10000", "10000", "11111"}},
-    {'M', {"10001", "11011", "10101", "10101", "10001", "10001", "10001"}},
-    {'N', {"10001", "11001", "10101", "10011", "10001", "10001", "10001"}},
-    {'O', {"01110", "10001", "10001", "10001", "10001", "10001", "01110"}},
-    {'P', {"11110", "10001", "10001", "11110", "10000", "10000", "10000"}},
-    {'Q', {"01110", "10001", "10001", "10001", "10101", "10010", "01101"}},
-    {'R', {"11110", "10001", "10001", "11110", "10100", "10010", "10001"}},
-    {'S', {"01111", "10000", "10000", "01110", "00001", "00001", "11110"}},
-    {'T', {"11111", "00100", "00100", "00100", "00100", "00100", "00100"}},
-    {'U', {"10001", "10001", "10001", "10001", "10001", "10001", "01110"}},
-    {'V', {"10001", "10001", "10001", "10001", "10001", "01010", "00100"}},
-    {'W', {"10001", "10001", "10001", "10101", "10101", "10101", "01010"}},
-    {'X', {"10001", "10001", "01010", "00100", "01010", "10001", "10001"}},
-    {'Y', {"10001", "10001", "01010", "00100", "00100", "00100", "00100"}},
-    {'Z', {"11111", "00001", "00010", "00100", "01000", "10000", "11111"}},
-    {'0', {"01110", "10001", "10011", "10101", "11001", "10001", "01110"}},
-    {'1', {"00100", "01100", "00100", "00100", "00100", "00100", "01110"}},
-    {'2', {"01110", "10001", "00001", "00010", "00100", "01000", "11111"}},
-    {'3', {"11110", "00001", "00001", "01110", "00001", "00001", "11110"}},
-    {'4', {"00010", "00110", "01010", "10010", "11111", "00010", "00010"}},
-    {'5', {"11111", "10000", "10000", "11110", "00001", "00001", "11110"}},
-    {'6', {"01110", "10000", "10000", "11110", "10001", "10001", "01110"}},
-    {'7', {"11111", "00001", "00010", "00100", "01000", "01000", "01000"}},
-    {'8', {"01110", "10001", "10001", "01110", "10001", "10001", "01110"}},
-    {'9', {"01110", "10001", "10001", "01111", "00001", "00001", "01110"}},
-    {'-', {"00000", "00000", "00000", "11111", "00000", "00000", "00000"}},
-    {'.', {"00000", "00000", "00000", "00000", "00000", "01100", "01100"}},
-    {':', {"00000", "01100", "01100", "00000", "01100", "01100", "00000"}},
-    {'/', {"00001", "00010", "00100", "01000", "10000", "00000", "00000"}},
-    {'?', {"01110", "10001", "00001", "00010", "00100", "00000", "00100"}},
-    {'(', {"00010", "00100", "01000", "01000", "01000", "00100", "00010"}},
-    {')', {"01000", "00100", "00010", "00010", "00010", "00100", "01000"}},
-    {' ', {"00000", "00000", "00000", "00000", "00000", "00000", "00000"}},
-};
-
-const Glyph& glyph_for_char(char ch) {
-    const char upper = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-    for (const auto& glyph : kGlyphs) {
-        if (glyph.ch == upper) {
-            return glyph;
-        }
-    }
-
-    static constexpr Glyph kBlank = {' ', kBlankRows};
-    return kBlank;
-}
-
-std::string trim_text(std::string value) {
-    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) {
-        value.erase(value.begin());
-    }
-    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) {
-        value.pop_back();
-    }
-    return value;
-}
-
-std::string uppercase_ascii(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        if (ch >= 32 && ch <= 126) {
-            return static_cast<char>(std::toupper(ch));
-        }
-        return static_cast<char>(' ');
-    });
-    return trim_text(value);
-}
-
-std::string clamp_text(const std::string& text, size_t max_length) {
-    if (text.size() <= max_length) {
-        return text;
-    }
-
-    if (max_length <= 3) {
-        return text.substr(0, max_length);
-    }
-
-    return text.substr(0, max_length - 3) + "...";
-}
 
 std::string trim(std::string value) {
     value.erase(value.begin(), std::find_if(value.begin(), value.end(), [](unsigned char ch) {
@@ -249,25 +128,6 @@ std::string format_megabytes(double bytes) {
 
 double clamp_double(double value, double min_value, double max_value) {
     return std::max(min_value, std::min(max_value, value));
-}
-
-std::string format_playback_time(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0.0) {
-        return "--:--";
-    }
-
-    const int total_seconds = static_cast<int>(seconds);
-    const int hours = total_seconds / 3600;
-    const int minutes = (total_seconds % 3600) / 60;
-    const int secs = total_seconds % 60;
-
-    char buffer[32];
-    if (hours > 0) {
-        std::snprintf(buffer, sizeof(buffer), "%d:%02d:%02d", hours, minutes, secs);
-    } else {
-        std::snprintf(buffer, sizeof(buffer), "%02d:%02d", minutes, secs);
-    }
-    return buffer;
 }
 
 bool contains_case_insensitive(std::string haystack, std::string needle) {
@@ -346,22 +206,6 @@ size_t read_at_fd(int fd, char* data, size_t total_size, size_t offset) {
     return read_total;
 }
 
-size_t write_download_chunk(void* ptr, size_t size, size_t nmemb, void* userdata) {
-    auto* context = static_cast<FileDownloadContext*>(userdata);
-    if (!context || context->fd < 0) {
-        return 0;
-    }
-
-    const size_t total_size = size * nmemb;
-    const size_t written = write_at_fd(
-        context->fd, static_cast<const char*>(ptr), total_size, context->offset);
-    context->offset += written;
-    if (context->progress) {
-        context->progress->store(context->offset);
-    }
-    return written;
-}
-
 size_t append_curl_bytes(void* ptr, size_t size, size_t nmemb, void* userdata) {
     auto* buffer = static_cast<CurlByteBuffer*>(userdata);
     if (!buffer) {
@@ -384,133 +228,137 @@ bool write_text_file(const std::string& path, const std::string& body) {
     return written == body.size();
 }
 
-int measure_text_width(const std::string& text, int scale) {
-    if (text.empty()) {
-        return 0;
-    }
-
-    return static_cast<int>(text.size()) * scale * 6 - scale;
-}
-
-void fill_rect(int x, int y, int width, int height, int screen_height, float r, float g, float b) {
-    if (width <= 0 || height <= 0) {
-        return;
-    }
-
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(x, screen_height - y - height, width, height);
-    glClearColor(r, g, b, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-    glDisable(GL_SCISSOR_TEST);
-}
-
-void draw_text_line(
-    int x,
-    int y,
-    int scale,
-    int screen_height,
-    const std::string& text,
-    float r,
-    float g,
-    float b) {
-    int cursor_x = x;
-    for (char ch : text) {
-        const Glyph& glyph = glyph_for_char(ch);
-        for (size_t row = 0; row < glyph.rows.size(); row++) {
-            for (int col = 0; col < 5; col++) {
-                if (glyph.rows[row][col] == '1') {
-                    fill_rect(
-                        cursor_x + col * scale,
-                        y + static_cast<int>(row) * scale,
-                        scale,
-                        scale,
-                        screen_height,
-                        r,
-                        g,
-                        b);
-                }
-            }
-        }
-        cursor_x += scale * 6;
+void interruptible_sleep_ms(int total_ms, const std::atomic<bool>& abort_flag) {
+    constexpr int kStepMs = 50;
+    for (int elapsed = 0; elapsed < total_ms && !abort_flag.load(); elapsed += kStepMs) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(kStepMs, total_ms - elapsed)));
     }
 }
 
-const char* end_reason_to_string(mpv_end_file_reason reason) {
-    switch (reason) {
-        case MPV_END_FILE_REASON_EOF:
-            return "eof";
-        case MPV_END_FILE_REASON_STOP:
-            return "stop";
-        case MPV_END_FILE_REASON_QUIT:
-            return "quit";
-        case MPV_END_FILE_REASON_ERROR:
-            return "error";
-        case MPV_END_FILE_REASON_REDIRECT:
-            return "redirect";
-        default:
-            return "unknown";
+PlaybackQualityMode quality_mode_for_height(int height) {
+    if (height >= 2160) {
+        return PlaybackQualityMode::UHD_2160;
     }
+    if (height >= 1440) {
+        return PlaybackQualityMode::HD_1440;
+    }
+    if (height >= 1080) {
+        return PlaybackQualityMode::HD_1080;
+    }
+    if (height >= 720) {
+        return PlaybackQualityMode::HD_720;
+    }
+    return PlaybackQualityMode::LOW_320;
 }
 
 class SwitchPlayer {
 public:
     explicit SwitchPlayer(const PlaybackRequest& request)
-        : request_(request) {
+        : request_(request),
+          active_sponsor_segments_(request.sponsor_segments),
+          sponsor_segments_loaded_(!request.sponsor_segments.empty()) {
     }
 
     ~SwitchPlayer() {
         cleanup();
     }
 
-    bool run(std::string& error) {
+    bool run(std::string& error, bool* ended_naturally = nullptr) {
+        auto report_eof = [&](bool value) {
+            if (ended_naturally) {
+                *ended_naturally = value;
+            }
+            if (request_.ended_naturally) {
+                *request_.ended_naturally = value;
+            }
+        };
+        report_eof(false);
+
         logf("player: run begin title=%s request_url=%s", request_.title.c_str(), request_.url.c_str());
         appletSetMediaPlaybackState(true);
         set_loading_status(
             newpipe::tr("player/loading/preparing_playback"),
-            clamp_text(uppercase_ascii(request_.title), 40));
+            request_.title);
 
         if (!init_sdl(error)) {
             logf("player: init_sdl failed error=%s", error.c_str());
             return false;
         }
 
+        const auto app_settings = SettingsStore::instance().settings();
         NativePlaybackState playback;
-        playback.start=request_.start_seconds;
+        playback.start = request_.start_seconds;
+        playback.speed = app_settings.default_playback_speed;
+        playback.software_only = false;
         bool prepare = true;
+        bool prepare_fallback = false;
         while (true) {
             if (prepare) {
-                start_prepare();
-                if (!wait_for_prepare(error)) return prepare_cancelled_.load();
+                start_prepare(prepare_fallback);
+                if (!wait_for_prepare(error)) {
+                    return prepare_cancelled_.load();
+                }
+                prepare_fallback = false;
             }
-            if (gl_context_) {
-                glFinish(); SDL_GL_MakeCurrent(window_, nullptr);
-                SDL_GL_DeleteContext(gl_context_); gl_context_ = nullptr;
-            }
+
             auto cancelled = std::make_shared<std::atomic_bool>(false);
-            StreamSession session; session.player = this; session.cancelled = cancelled;
-            StreamSession audio_session; audio_session.player = this; audio_session.is_audio = true; audio_session.cancelled = cancelled;
+            StreamSession session;
+            session.player = this;
+            session.cancelled = cancelled;
+            StreamSession audio_session;
+            audio_session.player = this;
+            audio_session.is_audio = true;
+            audio_session.cancelled = cancelled;
+
             NativeMediaInput source;
-            source.cancelled = cancelled; source.state = &playback;
-            source.resume_key=active_is_live_ ? std::string() : request_.url; source.thumbnail_jpeg=request_.thumbnail_jpeg;
-            source.title = request_.title; source.quality = active_quality_label_;
+            source.cancelled = cancelled;
+            source.state = &playback;
+            source.resume_key = active_is_live_ ? std::string() : request_.url;
+            source.thumbnail_jpeg = request_.thumbnail_jpeg;
+            source.title = request_.title;
+            source.quality = active_quality_label_;
             source.captions = active_captions_;
+            {
+                std::lock_guard<std::mutex> lock(sponsor_mutex_);
+                source.sponsor_segments = active_sponsor_segments_;
+            }
+            source.poll_sponsor_segments = [this](std::vector<SponsorSegment>& out) -> bool {
+                if (!sponsor_fetch_done_.load()) {
+                    return false;
+                }
+                std::lock_guard<std::mutex> lock(sponsor_mutex_);
+                out = active_sponsor_segments_;
+                return true;
+            };
             if (use_stream_bridge_) {
                 source.read = &SwitchPlayer::native_stream_read;
                 source.seek = &SwitchPlayer::native_stream_seek;
                 source.cookie = &session;
                 source.buffered_ratio = [this]() { return buffered_ratio().value_or(0.0); };
-                source.prepare_seek=[this,cancelled](double target,double duration) {
-                  auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
-                  while(!cancelled->load()) {
-                    auto ratio=buffered_ratio();
-                    if(ratio && (*ratio>=.999 || (duration>0 && *ratio*duration>=target+15)))return true;
-                    {std::lock_guard<std::mutex> lock(stream_mutex_);if(stream_download_done_)return false;}
-                    if(std::chrono::steady_clock::now()>deadline)return false;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
-                  }
-                  return false;
+                source.prepare_seek = [this, cancelled](double target, double duration) {
+                    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+                    while (!cancelled->load()) {
+                        auto ratio = buffered_ratio();
+                        if (ratio && (*ratio >= 0.999 || (duration > 0 && *ratio * duration >= target + 15))) {
+                            return true;
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(stream_mutex_);
+                            if (stream_download_done_) {
+                                return false;
+                            }
+                        }
+                        if (std::chrono::steady_clock::now() > deadline) {
+                            return false;
+                        }
+                        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    }
+                    return false;
                 };
-            } else source.url = active_local_media_path_.empty() ? active_url_ : active_local_media_path_;
+            } else {
+                source.url = active_local_media_path_.empty() ? active_url_ : active_local_media_path_;
+            }
+
             if (!active_external_audio_url_.empty()) {
                 source.audio = std::make_shared<NativeMediaInput>();
                 source.audio->cancelled = cancelled;
@@ -519,208 +367,144 @@ public:
                     source.audio->read = &SwitchPlayer::native_stream_read;
                     source.audio->seek = &SwitchPlayer::native_stream_seek;
                     source.audio->cookie = &audio_session;
-                } else source.audio->url = active_external_audio_url_;
+                } else {
+                    source.audio->url = active_external_audio_url_;
+                }
                 source.audio->user_agent = kDownloadUserAgent;
                 source.audio->referer = active_referer_;
             }
-            source.user_agent = kDownloadUserAgent; source.referer = active_referer_;
+            source.user_agent = kDownloadUserAgent;
+            source.referer = active_referer_;
+
+            playback.ended_naturally = false;
+            playback.user_quit = false;
+            error.clear();
             const bool ok = run_native_media(window_, source, error);
-            logf("player: native returned ok=%d restart=%.3f", ok ? 1 : 0, playback.restart_at);
-            if (!ok || playback.restart_at < 0) return ok;
-            playback.start = playback.restart_at;
-            prepare = playback.requested_height > 0;
-            if (prepare) {
-                quality_override_ = playback.requested_height >= 1080 ? PlaybackQualityMode::HD_1080
-                    : playback.requested_height >= 720 ? PlaybackQualityMode::HD_720 : PlaybackQualityMode::LOW_320;
-                stop_stream_bridge(); stop_audio_prefetch();
-                gl_context_ = SDL_GL_CreateContext(window_);
-                if (!gl_context_) { error = SDL_GetError(); return false; }
-                SDL_GL_MakeCurrent(window_, gl_context_);
-                set_loading_status(newpipe::ui("CAMBIO QUALITA"), newpipe::ui("PREPARAZIONE VIDEO"));
+            const bool stream_failed =
+                !playback.user_quit && (video_stream_failed_midstream() || audio_stream_failed_midstream());
+            logf("player: native returned ok=%d restart=%.3f eof=%d quit=%d stream_failed=%d",
+                 ok ? 1 : 0,
+                 playback.restart_at,
+                 playback.ended_naturally ? 1 : 0,
+                 playback.user_quit ? 1 : 0,
+                 stream_failed ? 1 : 0);
+
+            // Handle in-player restart (quality/decoder change or resume retry).
+            if (ok && playback.restart_at >= 0) {
+                playback.start = playback.restart_at;
+                prepare = playback.requested_height >= 0;
+                if (prepare) {
+                    if (playback.requested_height == 0) {
+                        quality_override_ = PlaybackQualityMode::BEST;
+                    } else {
+                        quality_override_ = quality_mode_for_height(playback.requested_height);
+                    }
+                    stop_stream_bridge();
+                    stop_audio_prefetch();
+                    set_loading_status(newpipe::ui("CAMBIO QUALITA"), newpipe::ui("PREPARAZIONE VIDEO"));
+                }
+                continue;
             }
+
+            // On playback failure or mid-stream download failure, switch to fallback stream if available.
+            if ((!ok || stream_failed) && !playback.user_quit && !fallback_attempted_ && !fallback_url_.empty()) {
+                logf("player: primary stream failed (ok=%d stream_failed=%d err=%s), switching to fallback quality=%s",
+                     ok ? 1 : 0,
+                     stream_failed ? 1 : 0,
+                     error.c_str(),
+                     fallback_quality_label_.c_str());
+                playback.start = playback.last_position > 1.0 ? playback.last_position : request_.start_seconds;
+                playback.restart_at = -1;
+                playback.requested_height = -1;
+                playback.resume_fallback = false;
+                playback.fallback_active = true;
+                prepare = true;
+                prepare_fallback = true;
+                set_loading_status(
+                    newpipe::tr("player/loading/stream_720_failed"),
+                    newpipe::tr("player/loading/fallback_safe_stream"));
+                continue;
+            }
+
+            if (!ok || stream_failed) {
+                if (error.empty()) {
+                    std::string stream_err;
+                    {
+                        std::lock_guard<std::mutex> lock(stream_mutex_);
+                        stream_err = stream_download_error_;
+                    }
+                    std::string audio_err;
+                    {
+                        std::lock_guard<std::mutex> lock(audio_mutex_);
+                        audio_err = audio_download_error_;
+                    }
+                    error = !stream_err.empty()
+                        ? stream_err
+                        : (!audio_err.empty() ? audio_err : "stream download failed");
+                }
+                return false;
+            }
+
+            report_eof(playback.ended_naturally && !playback.user_quit);
+            return true;
         }
     }
 
 private:
-    static void* get_proc_address(void*, const char* name) {
-        return SDL_GL_GetProcAddress(name);
-    }
-
-    static void on_mpv_wakeup(void* context) {
-        static_cast<SwitchPlayer*>(context)->mpv_events_pending_.store(true);
-    }
-
-    static void on_render_update(void* context) {
-        static_cast<SwitchPlayer*>(context)->render_update_pending_.store(true);
-    }
-
-    static int stream_open(void* context, char* uri, mpv_stream_cb_info* info) {
-        auto* player = static_cast<SwitchPlayer*>(context);
-        std::string requested_uri = uri ? uri : "";
-        if (requested_uri.rfind(kProtocolPrefix, 0) != 0) {
-            logf("player: unsupported stream uri=%s", requested_uri.c_str());
-            return MPV_ERROR_LOADING_FAILED;
-        }
-
-        auto* stream = new StreamSession();
-        stream->player = player;
-        stream->is_audio = requested_uri == std::string(kProtocolPrefix) + "audio";
-        if (stream->is_audio) {
-            std::lock_guard<std::mutex> lock(player->audio_mutex_);
-            if (player->audio_cache_fd_ < 0) {
-                log_line("player: audio cache handle missing");
-                delete stream;
-                return MPV_ERROR_LOADING_FAILED;
-            }
-            logf("player: stream opened cached path=%s kind=audio", player->audio_cache_path_.c_str());
-        } else {
-            std::lock_guard<std::mutex> lock(player->stream_mutex_);
-            if (player->stream_cache_fd_ < 0) {
-                log_line("player: stream cache handle missing");
-                delete stream;
-                return MPV_ERROR_LOADING_FAILED;
-            }
-            logf("player: stream opened cached path=%s kind=video", player->stream_cache_path_.c_str());
-        }
-        info->cookie = stream;
-        info->read_fn = &SwitchPlayer::stream_read;
-        info->seek_fn = &SwitchPlayer::stream_seek;
-        // size_fn stays null on purpose. The demuxer does not need the total size
-        // to seek by byte offset, and with an unknown size ffmpeg cannot attempt
-        // SEEK_END. That matters for fragmented MP4: a seekable stream with a known
-        // size makes mov_read_mfra() jump to the end of the file for the fragment
-        // index, which for a partially downloaded cache file is the one offset we
-        // can never serve.
-        info->size_fn = nullptr;
-        info->close_fn = &SwitchPlayer::stream_close;
-        return 0;
-    }
-
-    // Seeks are served straight out of the download cache file, so only bytes that
-    // already landed can be reached. Targets past the buffered edge are rejected
-    // instead of waited for: the downloader walks the stream strictly forward, so
-    // blocking on a far target would stall the demuxer for as long as the rest of
-    // the download takes.
-    static int64_t stream_seek(void* cookie, int64_t offset) {
-        auto* stream = static_cast<StreamSession*>(cookie);
-        if (!stream || !stream->player) {
-            return MPV_ERROR_GENERIC;
-        }
-        if (offset < 0) {
-            return MPV_ERROR_UNSUPPORTED;
-        }
-
-        auto* player = stream->player;
-        const auto target = static_cast<uint64_t>(offset);
-        if (stream->is_audio) {
-            std::lock_guard<std::mutex> lock(player->audio_mutex_);
-            if (player->audio_cache_fd_ < 0 || target > player->audio_downloaded_bytes_.load()) {
-                return MPV_ERROR_UNSUPPORTED;
-            }
-        } else {
-            std::lock_guard<std::mutex> lock(player->stream_mutex_);
-            if (player->stream_cache_fd_ < 0 || target > player->streamed_bytes_) {
-                return MPV_ERROR_UNSUPPORTED;
-            }
-        }
-
-        stream->position = static_cast<size_t>(target);
-        return offset;
-    }
-
     static int64_t native_stream_read(void* cookie, char* buffer, uint64_t bytes) {
-        auto* stream = static_cast<StreamSession*>(cookie); auto* p = stream->player;
+        auto* stream = static_cast<StreamSession*>(cookie);
+        auto* p = stream->player;
         std::mutex& mutex = stream->is_audio ? p->audio_mutex_ : p->stream_mutex_;
         auto& cv = stream->is_audio ? p->audio_cv_ : p->stream_cv_;
         std::unique_lock<std::mutex> lock(mutex);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
-        auto count = [&]() {return stream->is_audio ? p->audio_downloaded_bytes_.load() : p->streamed_bytes_;};
-        auto done = [&]() {return stream->is_audio ? p->audio_download_done_.load() : p->stream_download_done_;};
+        auto count = [&]() { return stream->is_audio ? p->audio_downloaded_bytes_.load() : p->streamed_bytes_; };
+        auto done = [&]() { return stream->is_audio ? p->audio_download_done_.load() : p->stream_download_done_; };
         while (stream->position >= count() && !done()) {
-            if (stream->cancelled && stream->cancelled->load()) return -2;
-            if (std::chrono::steady_clock::now() >= deadline) { log_line("player: cache read timeout"); return -1; }
+            if (stream->cancelled && stream->cancelled->load()) {
+                return -2;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                log_line("player: cache read timeout");
+                return -1;
+            }
             cv.wait_for(lock, std::chrono::milliseconds(50));
         }
-        if (stream->cancelled && stream->cancelled->load()) return -2;
+        if (stream->cancelled && stream->cancelled->load()) {
+            return -2;
+        }
         size_t available = count() > stream->position ? count() - stream->position : 0;
-        if (!available) return (stream->is_audio ? p->audio_download_success_.load() : p->stream_download_success_) ? 0 : -1;
+        if (!available) {
+            return (stream->is_audio ? p->audio_download_success_.load() : p->stream_download_success_) ? 0 : -1;
+        }
         int fd = stream->is_audio ? p->audio_cache_fd_ : p->stream_cache_fd_;
         size_t got = read_at_fd(fd, buffer, std::min<size_t>(available, bytes), stream->position);
-        stream->position += got; return got ? static_cast<int64_t>(got) : -1;
+        stream->position += got;
+        return got ? static_cast<int64_t>(got) : -1;
     }
+
     static int64_t native_stream_seek(void* cookie, int64_t offset, int whence) {
-        auto* stream = static_cast<StreamSession*>(cookie); auto* p = stream->player;
+        auto* stream = static_cast<StreamSession*>(cookie);
+        auto* p = stream->player;
         std::unique_lock<std::mutex> lock(stream->is_audio ? p->audio_mutex_ : p->stream_mutex_);
         size_t available = stream->is_audio ? p->audio_downloaded_bytes_.load() : p->streamed_bytes_;
         bool done = stream->is_audio ? p->audio_download_done_.load() : p->stream_download_done_;
-        if (whence & AVSEEK_SIZE) return done ? static_cast<int64_t>(available) : AVERROR(ENOSYS);
+        if (whence & AVSEEK_SIZE) {
+            return done ? static_cast<int64_t>(available) : AVERROR(ENOSYS);
+        }
         whence &= ~AVSEEK_FORCE;
-        int64_t target = whence == SEEK_SET ? offset : whence == SEEK_CUR ? static_cast<int64_t>(stream->position) + offset
-            : whence == SEEK_END && done ? static_cast<int64_t>(available) + offset : -1;
-        if (target < 0 || static_cast<uint64_t>(target) > available) return AVERROR(ENOSYS);
-        stream->position = static_cast<size_t>(target); return target;
-    }
-
-    static int64_t stream_read(void* cookie, char* buffer, uint64_t bytes) {
-        auto* stream = static_cast<StreamSession*>(cookie);
-        if (!stream || !stream->player) {
-            return MPV_ERROR_GENERIC;
+        int64_t target = whence == SEEK_SET
+            ? offset
+            : whence == SEEK_CUR
+                ? static_cast<int64_t>(stream->position) + offset
+                : whence == SEEK_END && done
+                    ? static_cast<int64_t>(available) + offset
+                    : -1;
+        if (target < 0 || static_cast<uint64_t>(target) > available) {
+            return AVERROR(ENOSYS);
         }
-
-        auto* player = stream->player;
-        if (stream->is_audio) {
-            std::unique_lock<std::mutex> lock(player->audio_mutex_);
-            if (player->audio_cache_fd_ < 0) {
-                return MPV_ERROR_GENERIC;
-            }
-            while (stream->position >= player->audio_downloaded_bytes_.load() && !player->audio_download_done_.load()) {
-                player->audio_cv_.wait_for(lock, std::chrono::milliseconds(100));
-            }
-
-            const size_t available = player->audio_downloaded_bytes_.load() > stream->position
-                ? player->audio_downloaded_bytes_.load() - stream->position
-                : 0;
-            const bool failed = player->audio_download_done_.load() && !player->audio_download_success_.load();
-            if (available == 0) {
-                return failed ? MPV_ERROR_GENERIC : 0;
-            }
-
-            const size_t to_read = std::min<size_t>(available, static_cast<size_t>(bytes));
-            const size_t read = read_at_fd(player->audio_cache_fd_, buffer, to_read, stream->position);
-            if (read == 0) {
-                return MPV_ERROR_GENERIC;
-            }
-            stream->position += read;
-            return static_cast<int64_t>(read);
-        }
-
-        std::unique_lock<std::mutex> lock(player->stream_mutex_);
-        if (player->stream_cache_fd_ < 0) {
-            return MPV_ERROR_GENERIC;
-        }
-        while (stream->position >= player->streamed_bytes_ && !player->stream_download_done_) {
-            player->stream_cv_.wait_for(lock, std::chrono::milliseconds(100));
-        }
-
-        const size_t available = player->streamed_bytes_ > stream->position
-            ? player->streamed_bytes_ - stream->position
-            : 0;
-        const bool failed = player->stream_download_done_ && !player->stream_download_success_;
-        if (available == 0) {
-            return failed ? MPV_ERROR_GENERIC : 0;
-        }
-
-        const size_t to_read = std::min<size_t>(available, static_cast<size_t>(bytes));
-        const size_t read = read_at_fd(player->stream_cache_fd_, buffer, to_read, stream->position);
-        if (read == 0) {
-            return MPV_ERROR_GENERIC;
-        }
-        stream->position += read;
-        return static_cast<int64_t>(read);
-    }
-
-    static void stream_close(void* cookie) {
-        delete static_cast<StreamSession*>(cookie);
+        stream->position = static_cast<size_t>(target);
+        return target;
     }
 
     static int on_curl_progress(
@@ -737,8 +521,21 @@ private:
         return 0;
     }
 
+    static int on_video_chunk_progress(
+        void* clientp,
+        curl_off_t /*dltotal*/,
+        curl_off_t /*dlnow*/,
+        curl_off_t /*ultotal*/,
+        curl_off_t /*ulnow*/) {
+        auto* player = static_cast<SwitchPlayer*>(clientp);
+        return player->stream_abort_.load() ? 1 : 0;
+    }
+
     static size_t on_stream_write(void* ptr, size_t size, size_t nmemb, void* userdata) {
         auto* player = static_cast<SwitchPlayer*>(userdata);
+        if (player->stream_abort_.load()) {
+            return 0;
+        }
         const size_t total_size = size * nmemb;
         std::lock_guard<std::mutex> lock(player->stream_mutex_);
         if (player->stream_cache_fd_ < 0) {
@@ -755,6 +552,9 @@ private:
 
     static size_t on_audio_stream_write(void* ptr, size_t size, size_t nmemb, void* userdata) {
         auto* player = static_cast<SwitchPlayer*>(userdata);
+        if (player->audio_download_abort_.load()) {
+            return 0;
+        }
         const size_t total_size = size * nmemb;
         std::lock_guard<std::mutex> lock(player->audio_mutex_);
         if (player->audio_cache_fd_ < 0) {
@@ -784,13 +584,11 @@ private:
 
     void set_loading_status(const std::string& title, const std::string& detail) {
         std::lock_guard<std::mutex> lock(status_mutex_);
-        const std::string normalized_title = title;
-        const std::string normalized_detail = detail;
-        if (normalized_title == loading_title_ && normalized_detail == loading_detail_) {
+        if (title == loading_title_ && detail == loading_detail_) {
             return;
         }
-        loading_title_ = normalized_title;
-        loading_detail_ = normalized_detail;
+        loading_title_ = title;
+        loading_detail_ = detail;
         logf("player: status title=%s detail=%s", loading_title_.c_str(), loading_detail_.c_str());
     }
 
@@ -799,234 +597,49 @@ private:
         return {loading_title_, loading_detail_};
     }
 
-    void show_osd_message(const std::string& message, int duration_ms = 2500) {
-        osd_message_ = clamp_text(uppercase_ascii(message), 52);
-        osd_visible_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(duration_ms);
-    }
-
-    bool is_temporary_osd_visible() const {
-        return std::chrono::steady_clock::now() < osd_visible_until_;
-    }
-
-    bool should_draw_osd() const {
-        return first_frame_rendered_ && (osd_pinned_ || last_pause_state_ || is_temporary_osd_visible());
-    }
-
-    void refresh_osd_snapshot(bool force = false) {
-        if (!mpv_) {
-            return;
+    bool activate_fallback_stream(std::string& error) {
+        if (fallback_attempted_ || fallback_url_.empty()) {
+            return false;
         }
 
-        const auto now = std::chrono::steady_clock::now();
-        if (!force && now - last_osd_refresh_ < std::chrono::milliseconds(200)) {
-            return;
-        }
-        last_osd_refresh_ = now;
+        fallback_attempted_ = true;
+        logf("player: activating fallback stream quality=%s url=%s",
+             fallback_quality_label_.c_str(),
+             fallback_url_.c_str());
+        set_loading_status(
+            newpipe::tr("player/loading/stream_720_failed"),
+            newpipe::tr("player/loading/fallback_safe_stream"));
 
-        double value = 0.0;
-        if (mpv_get_property(mpv_, "time-pos", MPV_FORMAT_DOUBLE, &value) >= 0 && std::isfinite(value)
-            && now >= osd_time_hold_until_) {
-            last_time_pos_ = std::max(0.0, value);
-        }
-        if (mpv_get_property(mpv_, "duration", MPV_FORMAT_DOUBLE, &value) >= 0 && std::isfinite(value)) {
-            last_duration_ = std::max(0.0, value);
-        }
-        if (mpv_get_property(mpv_, "volume", MPV_FORMAT_DOUBLE, &value) >= 0 && std::isfinite(value)) {
-            last_volume_ = clamp_double(value, 0.0, 130.0);
+        stop_stream_bridge();
+        stop_audio_prefetch();
+        if (!active_local_media_path_.empty()) {
+            std::remove(active_local_media_path_.c_str());
+            active_local_media_path_.clear();
         }
 
-        int paused_flag = 0;
-        if (mpv_get_property(mpv_, "pause", MPV_FORMAT_FLAG, &paused_flag) >= 0) {
-            last_pause_state_ = paused_flag != 0;
+        active_url_ = fallback_url_;
+        active_referer_ = fallback_referer_;
+        active_http_header_fields_ = fallback_http_header_fields_;
+        active_quality_label_ = fallback_quality_label_;
+        active_hls_bitrate_ = 0;
+        active_external_audio_url_ = fallback_external_audio_url_;
+        active_use_ump_ = false;
+        active_is_live_ = false;
+
+        if (!start_stream_bridge_if_needed(error)) {
+            return false;
         }
-
-        char* media_title = mpv_get_property_string(mpv_, "media-title");
-        if (media_title) {
-            const std::string normalized = clamp_text(uppercase_ascii(media_title), 52);
-            if (!normalized.empty()) {
-                osd_title_ = normalized;
-            }
-            mpv_free(media_title);
-        }
-    }
-
-    std::string get_mpv_property_text(const char* name) const {
-        if (!mpv_ || !name) {
-            return {};
-        }
-
-        char* value = mpv_get_property_string(mpv_, name);
-        if (!value) {
-            return {};
-        }
-
-        std::string result = value;
-        mpv_free(value);
-        return result;
-    }
-
-    void log_audio_state(const char* phase) const {
-        const std::string aid = get_mpv_property_text("aid");
-        const std::string codec = get_mpv_property_text("audio-codec-name");
-        const std::string channels = get_mpv_property_text("audio-params/channel-count");
-        const std::string rate = get_mpv_property_text("audio-params/samplerate");
-        const std::string ao = get_mpv_property_text("current-ao");
-        const std::string device = get_mpv_property_text("audio-device");
-        logf("player: audio-state phase=%s aid=%s codec=%s channels=%s rate=%s ao=%s device=%s",
-             phase ? phase : "unknown",
-             aid.empty() ? "none" : aid.c_str(),
-             codec.empty() ? "none" : codec.c_str(),
-             channels.empty() ? "none" : channels.c_str(),
-             rate.empty() ? "none" : rate.c_str(),
-             ao.empty() ? "none" : ao.c_str(),
-             device.empty() ? "none" : device.c_str());
-    }
-
-    void toggle_osd(bool& force_redraw) {
-        osd_pinned_ = !osd_pinned_;
-        show_osd_message(
-            osd_pinned_ ? newpipe::tr("player/osd/locked")
-                        : newpipe::tr("player/osd/auto"),
-            1800);
-        force_redraw = true;
-    }
-
-    void render_playback_osd(int width, int height) {
-        refresh_osd_snapshot();
-        if (!should_draw_osd()) {
-            return;
-        }
-
-        const int margin = std::max(20, width / 40);
-        const int top_panel_width = std::min(width - margin * 2, width * 3 / 4);
-        const int top_panel_height = std::max(92, height / 8);
-        const int top_panel_x = margin;
-        const int top_panel_y = margin;
-        const int bottom_panel_width = width - margin * 2;
-        const int bottom_panel_height = std::max(108, height / 6);
-        const int bottom_panel_x = margin;
-        const int bottom_panel_y = height - bottom_panel_height - margin;
-
-        fill_rect(top_panel_x, top_panel_y, top_panel_width, top_panel_height, height, 0.05f, 0.05f, 0.05f);
-        fill_rect(
-            bottom_panel_x, bottom_panel_y, bottom_panel_width, bottom_panel_height, height, 0.04f, 0.04f, 0.04f);
-
-        const int title_scale = std::max(2, height / 300);
-        const int meta_scale = std::max(2, height / 360);
-        const std::string title = clamp_text(
-            osd_title_.empty() ? clamp_text(uppercase_ascii(request_.title), 52) : osd_title_, 52);
-        const std::string playback_state = last_pause_state_ ? newpipe::tr("player/status/paused")
-            : active_is_live_ ? newpipe::tr("player/status/live")
-                              : newpipe::tr("player/status/playing");
-        const std::string status_line = is_temporary_osd_visible() && !osd_message_.empty()
-            ? osd_message_
-            : clamp_text(
-                  playback_state
-                      + (active_quality_label_.empty()
-                             ? ""
-                             : "  " + clamp_text(uppercase_ascii(active_quality_label_), 18))
-                      + "  " + newpipe::tr("player/status/volume")
-                      + " " + std::to_string(static_cast<int>(std::lround(last_volume_))),
-                  52);
-
-        if (!title.empty()) {
-            draw_text_line(
-                top_panel_x + 18,
-                top_panel_y + 16,
-                title_scale,
-                height,
-                title,
-                0.96f,
-                0.96f,
-                0.96f);
-        }
-        draw_text_line(
-            top_panel_x + 18,
-            top_panel_y + 16 + title_scale * 9,
-            meta_scale,
-            height,
-            status_line,
-            last_pause_state_ ? 1.0f : 0.78f,
-            last_pause_state_ ? 0.78f : 0.78f,
-            last_pause_state_ ? 0.32f : 0.78f);
-
-        const int bar_x = bottom_panel_x + 20;
-        const int bar_y = bottom_panel_y + 18;
-        const int bar_width = bottom_panel_width - 40;
-        const int bar_height = std::max(10, height / 72);
-        fill_rect(bar_x, bar_y, bar_width, bar_height, height, 0.18f, 0.18f, 0.18f);
-
-        if (active_is_live_) {
-            fill_rect(bar_x, bar_y, std::max(72, bar_width / 5), bar_height, height, 0.92f, 0.20f, 0.18f);
-        } else if (last_duration_ > 1.0) {
-            // How far the cache reaches, i.e. how far a seek can currently land.
-            if (const auto buffered = buffered_ratio()) {
-                fill_rect(
-                    bar_x,
-                    bar_y,
-                    static_cast<int>(std::round(bar_width * *buffered)),
-                    bar_height,
-                    height,
-                    0.42f,
-                    0.42f,
-                    0.42f);
-            }
-            const double ratio = clamp_double(last_time_pos_ / last_duration_, 0.0, 1.0);
-            fill_rect(bar_x, bar_y, static_cast<int>(std::round(bar_width * ratio)), bar_height, height, 0.95f, 0.95f, 0.95f);
-        }
-
-        const std::string left_time =
-            active_is_live_ ? newpipe::tr("player/status/live") : format_playback_time(last_time_pos_);
-        const std::string right_time =
-            active_is_live_ ? clamp_text(uppercase_ascii(active_quality_label_), 18) : format_playback_time(last_duration_);
-        const std::string center_line = clamp_text(newpipe::tr("player/osd_controls"), 52);
-
-        draw_text_line(bar_x, bar_y + bar_height + 14, meta_scale, height, left_time, 0.94f, 0.94f, 0.94f);
-        draw_text_line(
-            bar_x + std::max(0, (bar_width - measure_text_width(center_line, meta_scale)) / 2),
-            bar_y + bar_height + 14,
-            meta_scale,
-            height,
-            center_line,
-            0.62f,
-            0.62f,
-            0.62f);
-        draw_text_line(
-            bar_x + std::max(0, bar_width - measure_text_width(right_time, meta_scale)),
-            bar_y + bar_height + 14,
-            meta_scale,
-            height,
-            right_time,
-            0.82f,
-            0.82f,
-            0.82f);
-
-        const int volume_bar_y = bottom_panel_y + bottom_panel_height - 28;
-        const int volume_bar_width = bottom_panel_width / 4;
-        const int volume_bar_x = bottom_panel_x + bottom_panel_width - volume_bar_width - 20;
-        fill_rect(volume_bar_x, volume_bar_y, volume_bar_width, 10, height, 0.16f, 0.16f, 0.16f);
-        fill_rect(
-            volume_bar_x,
-            volume_bar_y,
-            static_cast<int>(std::round(volume_bar_width * clamp_double(last_volume_ / 100.0, 0.0, 1.0))),
-            10,
-            height,
-            0.72f,
-            0.72f,
-            0.72f);
+        start_audio_prefetch_if_needed();
+        return true;
     }
 
     bool prepare_stream(std::string& error) {
         use_stream_bridge_ = false;
         active_local_media_path_.clear();
-        active_external_audio_local_path_.clear();
         audio_download_done_.store(false);
         audio_download_success_.store(false);
         audio_download_abort_.store(false);
         audio_downloaded_bytes_.store(0);
-        audio_prefetch_min_bytes_ = 0;
-        audio_attach_attempted_ = false;
-        audio_wait_logged_ = false;
         audio_download_error_.clear();
         stream_total_bytes_ = 0;
         audio_total_bytes_ = 0;
@@ -1054,33 +667,85 @@ private:
             return true;
         }
 
+        // Fetch SponsorBlock segments asynchronously so slow/offline SponsorBlock
+        // NEVER delays video resolution or time-to-first-frame.
+        if (!sponsor_segments_loaded_ && !sponsor_thread_.joinable()
+            && SettingsStore::instance().settings().sponsorblock_enabled) {
+            if (const auto video_id = YouTubeResolver::extract_video_id(request_.url)) {
+                const std::string id = *video_id;
+                sponsor_fetch_done_.store(false);
+                sponsor_abort_.store(false);
+                sponsor_thread_ = std::thread([this, id]() {
+                    HttpCancelScope cancel_scope(&sponsor_abort_);
+                    std::vector<SponsorSegment> fetched;
+                    try {
+                        YouTubeCatalogService catalog;
+                        fetched = catalog.fetch_sponsor_segments(id);
+                    } catch (...) {
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(sponsor_mutex_);
+                        if (!fetched.empty()) {
+                            active_sponsor_segments_ = std::move(fetched);
+                        }
+                        sponsor_segments_loaded_ = true;
+                    }
+                    sponsor_fetch_done_.store(true);
+                });
+            }
+        }
+
         YouTubeResolver resolver;
         resolver.set_quality_override(quality_override_);
-        struct CachedResolution {std::string key;ResolvedPlayback value;std::chrono::steady_clock::time_point time;};
+        struct CachedResolution {
+            std::string key;
+            ResolvedPlayback value;
+            std::chrono::steady_clock::time_point time;
+        };
         static std::vector<CachedResolution> resolutions;
         static std::mutex resolutions_mutex;
-        const auto key=request_.url+"#"+std::to_string(preferred_height_for_quality(quality_override_.value_or(SettingsStore::instance().settings().playback_quality)));
+        const auto key = request_.url + "#" + std::to_string(
+            preferred_height_for_quality(
+                quality_override_.value_or(SettingsStore::instance().settings().playback_quality)));
         std::optional<ResolvedPlayback> resolved;
-        {std::lock_guard<std::mutex> lock(resolutions_mutex);for(const auto& entry:resolutions)
-          if(entry.key==key && std::chrono::steady_clock::now()-entry.time<std::chrono::seconds(30)){resolved=entry.value;break;}}
-        const bool cache_hit=resolved.has_value();
-        if(!resolved) resolved = resolver.resolve(
-            request_.url,
-            error,
-            [this](const std::string& title, const std::string& detail) {
-                set_loading_status(translate_loading_text(title), translate_loading_text(detail));
-            });
+        {
+            std::lock_guard<std::mutex> lock(resolutions_mutex);
+            for (const auto& entry : resolutions) {
+                if (entry.key == key && std::chrono::steady_clock::now() - entry.time < std::chrono::seconds(120)) {
+                    resolved = entry.value;
+                    break;
+                }
+            }
+        }
+        const bool cache_hit = resolved.has_value();
+        if (!resolved) {
+            resolved = resolver.resolve(
+                request_.url,
+                error,
+                [this](const std::string& title, const std::string& detail) {
+                    set_loading_status(translate_loading_text(title), translate_loading_text(detail));
+                });
+        }
         if (!resolved.has_value()) {
             return false;
         }
 
-        if (prepare_cancelled_) return false;
-        if(!resolved->is_live && !cache_hit) {
-          std::lock_guard<std::mutex> lock(resolutions_mutex);
-          resolutions.erase(std::remove_if(resolutions.begin(),resolutions.end(),[&](const auto& entry){return entry.key==key;}),resolutions.end());
-          if(resolutions.size()>=4)resolutions.erase(resolutions.begin());
-          resolutions.push_back({key,*resolved,std::chrono::steady_clock::now()});
+        if (prepare_cancelled_) {
+            return false;
         }
+        if (!resolved->is_live && !cache_hit) {
+            std::lock_guard<std::mutex> lock(resolutions_mutex);
+            resolutions.erase(
+                std::remove_if(resolutions.begin(), resolutions.end(), [&](const auto& entry) {
+                    return entry.key == key;
+                }),
+                resolutions.end());
+            if (resolutions.size() >= 4) {
+                resolutions.erase(resolutions.begin());
+            }
+            resolutions.push_back({key, *resolved, std::chrono::steady_clock::now()});
+        }
+
         active_captions_ = resolved->captions;
         active_url_ = resolved->stream_url;
         active_referer_ = resolved->referer;
@@ -1096,6 +761,7 @@ private:
         fallback_external_audio_url_ = resolved->fallback_external_audio_url;
         active_use_ump_ = resolved->use_ump;
         active_is_live_ = resolved->is_live;
+
         if (!resolved->playlist_body.empty()) {
 #ifdef __SWITCH__
             active_local_media_path_ = "sdmc:/switch/kaitube_native_selected.m3u8";
@@ -1120,8 +786,14 @@ private:
             detail += " " + newpipe::tr("player/status/live");
         }
         set_loading_status(newpipe::tr("player/loading/opening_media_stream"), detail);
-        logf("player: resolved YouTube stream quality=%s hls_bitrate=%d", active_quality_label_.c_str(), active_hls_bitrate_);
+        logf("player: resolved YouTube stream quality=%s hls_bitrate=%d",
+             active_quality_label_.c_str(),
+             active_hls_bitrate_);
+
         if (!start_stream_bridge_if_needed(error)) {
+            if (!prepare_cancelled_ && !fallback_url_.empty() && activate_fallback_stream(error)) {
+                return true;
+            }
             return false;
         }
         start_audio_prefetch_if_needed();
@@ -1201,11 +873,6 @@ private:
     static std::string build_ranged_url(const std::string& base_url, const std::string& range, int rn) {
         std::string url = base_url;
         url += (url.find('?') == std::string::npos) ? "?" : "&";
-        // NB: no "alr=yes". With alr=yes YouTube may answer a range request with
-        // an HTTP 200 whose body is a plaintext redirect URL instead of media;
-        // curl writes that URL straight into the stream cache and corrupts
-        // playback. A plain range request returns the bytes (or a normal HTTP
-        // redirect that curl follows via CURLOPT_FOLLOWLOCATION).
         url += "range=" + range + "&rn=" + std::to_string(rn);
         return url;
     }
@@ -1269,10 +936,7 @@ private:
         return false;
     }
 
-    bool perform_chunked_ranged_download(CURL* parent_curl, long& status_code) {
-        (void)parent_curl;
-        // 1 MiB keeps every request comfortably inside YouTube's un-throttled
-        // initial burst window while halving the request count vs 512 KiB.
+    bool perform_chunked_ranged_download(long& status_code) {
         constexpr uint64_t kChunkBytes = 1024 * 1024;
         constexpr int kMaxRetries = 5;
         const auto total_size = find_query_u64(active_url_, "clen");
@@ -1281,10 +945,6 @@ private:
             return false;
         }
 
-        // Reuse a single keep-alive connection for every range request. Forcing
-        // a fresh TLS handshake per chunk was far too slow on real hardware and
-        // let playback outrun the download; each ranged request already resets
-        // YouTube's throttle counter, so one connection stays un-throttled.
         const auto extra_headers = split_header_fields(active_http_header_fields_);
         CURL* ch = curl_easy_init();
         if (!ch) {
@@ -1304,10 +964,15 @@ private:
         curl_easy_setopt(ch, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(ch, CURLOPT_SSL_VERIFYHOST, 2L);
         curl_easy_setopt(ch, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
-        curl_easy_setopt(ch, CURLOPT_CONNECTTIMEOUT, 15L);
+        curl_easy_setopt(ch, CURLOPT_CONNECTTIMEOUT, 8L);
         curl_easy_setopt(ch, CURLOPT_TIMEOUT, 30L);
+        curl_easy_setopt(ch, CURLOPT_TCP_NODELAY, 1L);
+        curl_easy_setopt(ch, CURLOPT_BUFFERSIZE, 65536L);
         curl_easy_setopt(ch, CURLOPT_NOSIGNAL, 1L);
         curl_easy_setopt(ch, CURLOPT_HTTPHEADER, ch_headers);
+        curl_easy_setopt(ch, CURLOPT_XFERINFOFUNCTION, &SwitchPlayer::on_video_chunk_progress);
+        curl_easy_setopt(ch, CURLOPT_XFERINFODATA, this);
+        curl_easy_setopt(ch, CURLOPT_NOPROGRESS, 0L);
         if (!active_use_ump_) {
             curl_easy_setopt(ch, CURLOPT_WRITEFUNCTION, &SwitchPlayer::on_stream_write);
             curl_easy_setopt(ch, CURLOPT_WRITEDATA, this);
@@ -1341,7 +1006,10 @@ private:
             for (int retry = 0; retry < kMaxRetries && !stream_abort_.load(); ++retry) {
                 if (retry > 0) {
                     logf("player: ranged chunk retry %d range=%s", retry, range.c_str());
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1000 * retry));
+                    interruptible_sleep_ms(1000 * retry, stream_abort_);
+                    if (stream_abort_.load()) {
+                        break;
+                    }
                 }
 
                 CURLcode result = CURLE_OK;
@@ -1369,6 +1037,9 @@ private:
                         chunk_ok = true;
                         break;
                     }
+                }
+                if (stream_abort_.load()) {
+                    break;
                 }
                 logf("player: ranged chunk failed range=%s curl=%d status=%ld attempt=%d",
                      range.c_str(),
@@ -1428,64 +1099,68 @@ private:
         stream_abort_.store(false);
         last_progress_update_ = std::chrono::steady_clock::time_point{};
         stream_download_thread_ = std::thread([this]() {
-            CURL* curl = curl_easy_init();
-            if (!curl) {
-                std::lock_guard<std::mutex> lock(stream_mutex_);
-                stream_download_done_ = true;
-                stream_download_success_ = false;
-                stream_download_error_ = "curl init failed";
-                stream_cv_.notify_all();
-                return;
-            }
-
-            struct curl_slist* header_list = nullptr;
-            const auto extra_headers = split_header_fields(active_http_header_fields_);
-            for (const auto& header : extra_headers) {
-                header_list = curl_slist_append(header_list, header.c_str());
-            }
-
             const bool is_googlevideo = contains_case_insensitive(active_url_, "googlevideo.com/videoplayback");
-            const char* ua = is_googlevideo
-                ? (active_use_ump_ ? kUmpDownloadUserAgent : kDownloadUserAgent)
-                : kUserAgent;
+            const bool has_ratebypass = contains_case_insensitive(active_url_, "ratebypass=yes");
 
-            curl_easy_setopt(curl, CURLOPT_URL, active_url_.c_str());
-            curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-            curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
-            curl_easy_setopt(curl, CURLOPT_USERAGENT, ua);
-            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-            curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-            curl_easy_setopt(curl, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
-            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-            curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
-            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
-            curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &SwitchPlayer::on_stream_write);
-            curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
-            curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &SwitchPlayer::on_curl_progress);
-            curl_easy_setopt(curl, CURLOPT_XFERINFODATA, this);
-            curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-            if (!active_referer_.empty()) {
-                curl_easy_setopt(curl, CURLOPT_REFERER, active_referer_.c_str());
-            }
             long status_code = 0;
             CURLcode result = CURLE_OK;
-            const bool has_ratebypass = contains_case_insensitive(active_url_, "ratebypass=yes");
+
             if (is_googlevideo && !has_ratebypass) {
                 log_line(active_use_ump_
                     ? "player: using tokenless Android VR UMP ranged download"
                     : "player: using chunked ranged download");
-                const bool ok = perform_chunked_ranged_download(curl, status_code);
+                const bool ok = perform_chunked_ranged_download(status_code);
                 result = ok ? CURLE_OK : CURLE_HTTP_RETURNED_ERROR;
             } else {
+                CURL* curl = curl_easy_init();
+                if (!curl) {
+                    std::lock_guard<std::mutex> lock(stream_mutex_);
+                    stream_download_done_ = true;
+                    stream_download_success_ = false;
+                    stream_download_error_ = "curl init failed";
+                    stream_cv_.notify_all();
+                    return;
+                }
+
+                struct curl_slist* header_list = nullptr;
+                const auto extra_headers = split_header_fields(active_http_header_fields_);
+                for (const auto& header : extra_headers) {
+                    header_list = curl_slist_append(header_list, header.c_str());
+                }
+
+                const char* ua = is_googlevideo
+                    ? (active_use_ump_ ? kUmpDownloadUserAgent : kDownloadUserAgent)
+                    : kUserAgent;
+
+                curl_easy_setopt(curl, CURLOPT_URL, active_url_.c_str());
+                curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+                curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
+                curl_easy_setopt(curl, CURLOPT_USERAGENT, ua);
+                curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+                curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+                curl_easy_setopt(curl, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
+                curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
+                curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+                curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
+                curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
+                curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+                curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
+                curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &SwitchPlayer::on_stream_write);
+                curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
+                curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, &SwitchPlayer::on_curl_progress);
+                curl_easy_setopt(curl, CURLOPT_XFERINFODATA, this);
+                curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+                if (!active_referer_.empty()) {
+                    curl_easy_setopt(curl, CURLOPT_REFERER, active_referer_.c_str());
+                }
                 if (has_ratebypass) {
                     log_line("player: using direct download (ratebypass)");
                 }
                 result = curl_easy_perform(curl);
                 curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
+                curl_slist_free_all(header_list);
+                curl_easy_cleanup(curl);
             }
-            curl_slist_free_all(header_list);
-            curl_easy_cleanup(curl);
 
             {
                 std::lock_guard<std::mutex> lock(stream_mutex_);
@@ -1508,8 +1183,11 @@ private:
             }
         });
 
-        const size_t initial_bytes=active_hls_bitrate_>0
-            ? std::clamp<size_t>(static_cast<size_t>(active_hls_bitrate_)/8,128*1024,kInitialStreamBufferBytes)
+        const size_t initial_bytes = active_hls_bitrate_ > 0
+            ? std::clamp<size_t>(
+                  static_cast<size_t>(active_hls_bitrate_) / 8,
+                  kMinInitialStreamBufferBytes,
+                  kInitialStreamBufferBytes)
             : kInitialStreamBufferBytes;
         std::unique_lock<std::mutex> lock(stream_mutex_);
         while (streamed_bytes_ < initial_bytes && !stream_download_done_ && !prepare_cancelled_) {
@@ -1530,144 +1208,12 @@ private:
         return true;
     }
 
-    bool download_url_to_file(
-        const std::string& url,
-        const std::string& path,
-        const std::string& referer,
-        const std::string& header_fields,
-        std::atomic<bool>& abort_flag,
-        std::atomic<size_t>& downloaded_bytes,
-        std::string& error) {
-        std::remove(path.c_str());
-        const int fd = ::open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0666);
-        if (fd < 0) {
-            error = "audio cache file open failed";
-            return false;
-        }
-
-        FileDownloadContext download_context;
-        download_context.fd = fd;
-        download_context.progress = &downloaded_bytes;
-
-        CURL* curl = curl_easy_init();
-        if (!curl) {
-            ::close(fd);
-            std::remove(path.c_str());
-            error = "audio curl init failed";
-            return false;
-        }
-
-        struct curl_slist* header_list = nullptr;
-        const auto extra_headers = split_header_fields(header_fields);
-        for (const auto& header : extra_headers) {
-            header_list = curl_slist_append(header_list, header.c_str());
-        }
-
-        const bool is_gv = contains_case_insensitive(url, "googlevideo.com/videoplayback");
-        curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-        curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
-        curl_easy_setopt(curl, CURLOPT_USERAGENT, is_gv ? kDownloadUserAgent : kUserAgent);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-        curl_easy_setopt(curl, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &write_download_chunk);
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &download_context);
-        if (!referer.empty()) {
-            curl_easy_setopt(curl, CURLOPT_REFERER, referer.c_str());
-        }
-
-        long status_code = 0;
-        CURLcode result = CURLE_OK;
-        if (contains_case_insensitive(url, "googlevideo.com/videoplayback")) {
-            const auto total_size = find_query_u64(url, "clen");
-            if (!total_size.has_value() || *total_size == 0) {
-                result = CURLE_HTTP_RETURNED_ERROR;
-                error = "audio ranged download missing clen";
-            } else {
-                constexpr uint64_t kChunkBytes = 1024 * 1024;
-                constexpr int kMaxRetries = 3;
-                int rn = 0;
-                while (!abort_flag.load()) {
-                    if (download_context.offset >= *total_size) {
-                        status_code = 206;
-                        break;
-                    }
-
-                    const uint64_t chunk_start = download_context.offset;
-                    const uint64_t chunk_end = std::min<uint64_t>(
-                        *total_size - 1, chunk_start + kChunkBytes - 1);
-                    const std::string range = std::to_string(chunk_start) + "-" + std::to_string(chunk_end);
-                    const std::string chunk_url = build_ranged_url(url, range, rn);
-                    curl_easy_setopt(curl, CURLOPT_URL, chunk_url.c_str());
-                    curl_easy_setopt(curl, CURLOPT_RANGE, nullptr);
-
-                    bool chunk_ok = false;
-                    for (int retry = 0; retry < kMaxRetries && !abort_flag.load(); ++retry) {
-                        if (retry > 0) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(500 * retry));
-                            curl_easy_setopt(curl, CURLOPT_URL, chunk_url.c_str());
-                        }
-                        result = curl_easy_perform(curl);
-                        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
-                        if (result == CURLE_OK && (status_code == 206 || status_code == 200)) {
-                            chunk_ok = true;
-                            break;
-                        }
-                        logf("player: audio ranged chunk failed range=%s curl=%d status=%ld attempt=%d",
-                             range.c_str(),
-                             static_cast<int>(result),
-                             status_code,
-                             retry + 1);
-                    }
-
-                    if (!chunk_ok) {
-                        error = "audio ranged chunk failed";
-                        break;
-                    }
-                    if (download_context.offset <= chunk_start) {
-                        result = CURLE_WRITE_ERROR;
-                        error = "audio ranged chunk empty";
-                        break;
-                    }
-                    ++rn;
-                }
-            }
-        } else {
-            result = curl_easy_perform(curl);
-            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
-        }
-
-        curl_slist_free_all(header_list);
-        curl_easy_cleanup(curl);
-        ::close(fd);
-
-        const bool ok = !abort_flag.load()
-            && result == CURLE_OK
-            && status_code >= 200
-            && status_code < 300;
-        if (!ok) {
-            if (error.empty()) {
-                error = abort_flag.load() ? "audio download aborted" : "audio download failed";
-            }
-            std::remove(path.c_str());
-            return false;
-        }
-
-        return true;
-    }
-
     void start_audio_prefetch_if_needed() {
         const std::string source_url = active_external_audio_url_;
         const std::string source_referer = active_referer_;
         const std::string source_headers = active_http_header_fields_;
         const bool source_use_ump = active_use_ump_;
         if (source_url.empty() || is_manifest_url(source_url)) {
-            pending_external_audio_attach_ = false;
             return;
         }
 
@@ -1683,7 +1229,6 @@ private:
             audio_cache_fd_ = ::open(audio_cache_path_.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0666);
         }
         if (audio_cache_fd_ < 0) {
-            pending_external_audio_attach_ = false;
             audio_download_done_.store(true);
             audio_download_success_.store(false);
             audio_download_error_ = "audio cache file open failed";
@@ -1691,16 +1236,16 @@ private:
         }
 
         audio_total_bytes_ = find_query_u64(source_url, "clen").value_or(0);
-        audio_prefetch_min_bytes_ = contains_case_insensitive(source_url, "googlevideo.com/videoplayback")
-            ? 1024 * 1024
-            : 0;
-        pending_external_audio_attach_ = true;
         logf("player: start audio prefetch kind=split-audio url=%s", source_url.c_str());
         audio_download_thread_ = std::thread([this, source_url, source_referer, source_headers, source_use_ump]() {
+            std::string thread_audio_err;
             CURL* curl = curl_easy_init();
             if (!curl) {
+                {
+                    std::lock_guard<std::mutex> lock(audio_mutex_);
+                    audio_download_error_ = "audio curl init failed";
+                }
                 audio_download_success_.store(false);
-                audio_download_error_ = "audio curl init failed";
                 audio_download_done_.store(true);
                 audio_cv_.notify_all();
                 return;
@@ -1724,8 +1269,10 @@ private:
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
             curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
             curl_easy_setopt(curl, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
-            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
-            curl_easy_setopt(curl, CURLOPT_TIMEOUT, 0L);
+            curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
+            curl_easy_setopt(curl, CURLOPT_TIMEOUT, is_googlevideo_audio ? 30L : 0L);
+            curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
+            curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
             curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &SwitchPlayer::on_audio_stream_write);
@@ -1739,11 +1286,11 @@ private:
 
             long status_code = 0;
             CURLcode result = CURLE_OK;
-            if (contains_case_insensitive(source_url, "googlevideo.com/videoplayback") && source_use_ump) {
+            if (is_googlevideo_audio && source_use_ump) {
                 const auto total_size = find_query_u64(source_url, "clen");
                 if (!total_size.has_value() || *total_size == 0) {
                     result = CURLE_HTTP_RETURNED_ERROR;
-                    audio_download_error_ = "audio UMP download missing clen";
+                    thread_audio_err = "audio UMP download missing clen";
                 } else {
                     constexpr uint64_t kChunkBytes = 1024 * 1024;
                     constexpr int kMaxRetries = 5;
@@ -1760,7 +1307,10 @@ private:
                         bool chunk_ok = false;
                         for (int retry = 0; retry < kMaxRetries && !audio_download_abort_.load(); ++retry) {
                             if (retry > 0) {
-                                std::this_thread::sleep_for(std::chrono::milliseconds(750 * retry));
+                                interruptible_sleep_ms(750 * retry, audio_download_abort_);
+                                if (audio_download_abort_.load()) {
+                                    break;
+                                }
                             }
                             std::vector<uint8_t> media_data;
                             if (perform_ump_request(
@@ -1780,28 +1330,18 @@ private:
                             result = CURLE_HTTP_RETURNED_ERROR;
                         }
                         if (!chunk_ok) {
-                            audio_download_error_ = "audio UMP ranged chunk failed";
+                            thread_audio_err = "audio UMP ranged chunk failed";
                             break;
                         }
                         ++rn;
                     }
                 }
-                curl_slist_free_all(header_list);
-                curl_easy_cleanup(curl);
-                curl = nullptr;
-                header_list = nullptr;
-            } else if (contains_case_insensitive(source_url, "googlevideo.com/videoplayback")) {
-                // Use fresh curl handle per chunk to avoid connection reuse issues
-                // with YouTube CDN concurrent download limits.
-                curl_slist_free_all(header_list);
-                curl_easy_cleanup(curl);
-                curl = nullptr;
-                header_list = nullptr;
-
+            } else if (is_googlevideo_audio) {
+                // Reuse the single keep-alive CURL handle across audio chunks just like video.
                 const auto total_size = find_query_u64(source_url, "clen");
                 if (!total_size.has_value() || *total_size == 0) {
                     result = CURLE_HTTP_RETURNED_ERROR;
-                    audio_download_error_ = "audio ranged download missing clen";
+                    thread_audio_err = "audio ranged download missing clen";
                 } else {
                     constexpr uint64_t kChunkBytes = 512 * 1024;
                     constexpr int kMaxRetries = 5;
@@ -1821,41 +1361,21 @@ private:
                         bool chunk_ok = false;
                         for (int retry = 0; retry < kMaxRetries && !audio_download_abort_.load(); ++retry) {
                             if (retry > 0) {
-                                std::this_thread::sleep_for(std::chrono::milliseconds(1000 * retry));
+                                interruptible_sleep_ms(1000 * retry, audio_download_abort_);
+                                if (audio_download_abort_.load()) {
+                                    break;
+                                }
                             }
 
-                            CURL* ch = curl_easy_init();
-                            if (!ch) break;
-                            struct curl_slist* ch_headers = nullptr;
-                            for (const auto& h : extra_headers) {
-                                ch_headers = curl_slist_append(ch_headers, h.c_str());
-                            }
-                            curl_easy_setopt(ch, CURLOPT_URL, chunk_url.c_str());
-                            curl_easy_setopt(ch, CURLOPT_FOLLOWLOCATION, 1L);
-                            curl_easy_setopt(ch, CURLOPT_MAXREDIRS, 10L);
-                            curl_easy_setopt(ch, CURLOPT_USERAGENT, audio_ua);
-                            curl_easy_setopt(ch, CURLOPT_SSL_VERIFYPEER, 1L);
-                            curl_easy_setopt(ch, CURLOPT_SSL_VERIFYHOST, 2L);
-                            curl_easy_setopt(ch, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
-                            curl_easy_setopt(ch, CURLOPT_CONNECTTIMEOUT, 15L);
-                            curl_easy_setopt(ch, CURLOPT_TIMEOUT, 30L);
-                            curl_easy_setopt(ch, CURLOPT_NOSIGNAL, 1L);
-                            curl_easy_setopt(ch, CURLOPT_HTTPHEADER, ch_headers);
-                            curl_easy_setopt(ch, CURLOPT_WRITEFUNCTION, &SwitchPlayer::on_audio_stream_write);
-                            curl_easy_setopt(ch, CURLOPT_WRITEDATA, this);
-                            curl_easy_setopt(ch, CURLOPT_FRESH_CONNECT, 1L);
-                            curl_easy_setopt(ch, CURLOPT_FORBID_REUSE, 1L);
-                            if (!source_referer.empty()) {
-                                curl_easy_setopt(ch, CURLOPT_REFERER, source_referer.c_str());
-                            }
-
-                            result = curl_easy_perform(ch);
-                            curl_easy_getinfo(ch, CURLINFO_RESPONSE_CODE, &status_code);
-                            curl_slist_free_all(ch_headers);
-                            curl_easy_cleanup(ch);
+                            curl_easy_setopt(curl, CURLOPT_URL, chunk_url.c_str());
+                            result = curl_easy_perform(curl);
+                            curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
 
                             if (result == CURLE_OK && (status_code == 206 || status_code == 200)) {
                                 chunk_ok = true;
+                                break;
+                            }
+                            if (audio_download_abort_.load()) {
                                 break;
                             }
                             logf("player: audio ranged chunk failed range=%s curl=%d status=%ld attempt=%d",
@@ -1866,12 +1386,12 @@ private:
                         }
 
                         if (!chunk_ok) {
-                            audio_download_error_ = "audio ranged chunk failed";
+                            thread_audio_err = "audio ranged chunk failed";
                             break;
                         }
                         if (audio_downloaded_bytes_.load() <= chunk_start) {
                             result = CURLE_WRITE_ERROR;
-                            audio_download_error_ = "audio ranged chunk empty";
+                            thread_audio_err = "audio ranged chunk empty";
                             break;
                         }
                         ++rn;
@@ -1880,27 +1400,32 @@ private:
             } else {
                 result = curl_easy_perform(curl);
                 curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
-                curl_slist_free_all(header_list);
-                curl_easy_cleanup(curl);
             }
-            // curl and header_list already cleaned up above
+
+            curl_slist_free_all(header_list);
+            curl_easy_cleanup(curl);
 
             const bool ok = !audio_download_abort_.load()
                 && result == CURLE_OK
                 && ((status_code >= 200 && status_code < 300) || status_code == 206);
+            std::string final_audio_err;
+            if (!ok) {
+                final_audio_err = !thread_audio_err.empty()
+                    ? thread_audio_err
+                    : (audio_download_abort_.load() ? "audio download aborted" : "audio stream download failed");
+            }
+            {
+                std::lock_guard<std::mutex> lock(audio_mutex_);
+                audio_download_error_ = final_audio_err;
+            }
             audio_download_success_.store(ok);
-            audio_download_error_ = ok
-                ? std::string()
-                : (!audio_download_error_.empty()
-                    ? audio_download_error_
-                    : (audio_download_abort_.load() ? "audio download aborted" : "audio stream download failed"));
             audio_download_done_.store(true);
             audio_cv_.notify_all();
             if (ok) {
                 logf("player: audio prefetch complete bytes=%zu", audio_downloaded_bytes_.load());
             } else {
                 logf("player: audio prefetch failed error=%s curl=%d status=%ld",
-                     audio_download_error_.c_str(),
+                     final_audio_err.c_str(),
                      static_cast<int>(result),
                      status_code);
             }
@@ -1909,6 +1434,7 @@ private:
 
     void stop_audio_prefetch() {
         audio_download_abort_.store(true);
+        audio_cv_.notify_all();
         if (audio_download_thread_.joinable()) {
             audio_download_thread_.join();
         }
@@ -1924,9 +1450,6 @@ private:
         audio_download_success_.store(false);
         audio_downloaded_bytes_.store(0);
         audio_total_bytes_ = 0;
-        audio_prefetch_min_bytes_ = 0;
-        audio_attach_attempted_ = false;
-        audio_wait_logged_ = false;
         audio_download_error_.clear();
         if (!audio_cache_path_.empty()) {
             std::remove(audio_cache_path_.c_str());
@@ -1934,648 +1457,21 @@ private:
         }
     }
 
-    void start_prepare() {
-        prepare_error_.clear();
-        prepare_done_.store(false);
-        prepare_success_.store(false);
-
-        prepare_cancelled_ = false;
-        prepare_thread_ = std::thread([this]() {
-            HttpCancelScope cancel_scope(&prepare_cancelled_);
-            std::string error;
-            bool ok = false;
-            try {
-                ok = prepare_stream(error);
-            } catch (const std::exception& ex) {
-                error = std::string("prepare exception: ") + ex.what();
-            } catch (...) {
-                error = "unknown prepare exception";
-            }
-            logf("player: prepare worker returning ok=%d", ok ? 1 : 0);
-            if (!ok) {
-                prepare_error_ = std::move(error);
-            }
-
-            prepare_success_.store(ok);
-            prepare_done_.store(true);
-        });
-    }
-
-    bool wait_for_prepare(std::string& error) {
-        if(gl_context_) {glFinish(); SDL_GL_MakeCurrent(window_,nullptr);SDL_GL_DeleteContext(gl_context_);gl_context_=nullptr;}
-        SDL_SetHint(SDL_HINT_RENDER_DRIVER,"opengles2");
-        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"1");
-        auto* loading_renderer=SDL_CreateRenderer(window_,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
-        if(!loading_renderer){error=SDL_GetError();return false;}
-        auto text=std::make_unique<NativeText>(loading_renderer);text->load("romfs:/font/ui.ttf");
-        auto* thumbnail=text->thumbnail(request_.thumbnail_jpeg);
-        const Uint32 started_at = SDL_GetTicks();
-        PadState loading_pad; padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-        padInitializeDefault(&loading_pad);
-        while (!prepare_done_.load()) {
-            padUpdate(&loading_pad);
-            if ((padGetButtonsDown(&loading_pad) & HidNpadButton_B) || !appletMainLoop())
-                prepare_cancelled_ = true;
-            SDL_Event event;
-            while(SDL_PollEvent(&event)) if(event.type==SDL_QUIT) prepare_cancelled_=true;
-            if(prepare_cancelled_) {
-                stream_abort_=true; audio_download_abort_=true; stream_cv_.notify_all();
-                set_loading_status(newpipe::ui("Annullamento..."), newpipe::ui("B - Indietro"));
-            }
-            int w=0,h=0;SDL_GetRendererOutputSize(loading_renderer,&w,&h);
-            SDL_SetRenderDrawColor(loading_renderer,8,11,18,255);SDL_RenderClear(loading_renderer);
-            if(thumbnail){SDL_Rect box{0,0,w,h};SDL_RenderCopy(loading_renderer,thumbnail,nullptr,&box);}
-            SDL_SetRenderDrawBlendMode(loading_renderer,SDL_BLENDMODE_BLEND);
-            SDL_SetRenderDrawColor(loading_renderer,0,0,0,105);SDL_Rect shade{0,0,w,h};SDL_RenderFillRect(loading_renderer,&shade);
-            for(int i=0;i<8;++i){double angle=(i+SDL_GetTicks()/80%8)*.785398;
-              SDL_Rect dot{w/2+int(std::cos(angle)*22)-3,h/2+int(std::sin(angle)*22)-3,6,6};
-              SDL_SetRenderDrawColor(loading_renderer,255,255,255,60+i*24);SDL_RenderFillRect(loading_renderer,&dot);
-            }
-            text->draw(request_.title,28,h-55,23,{255,255,255,255},w-56);
-            if(prepare_cancelled_)text->draw(newpipe::ui("Annullamento..."),28,h-90,20,{255,255,255,255},w-56);
-            SDL_RenderPresent(loading_renderer);
-            SDL_PumpEvents();
-            SDL_Delay(16);
-        }
-        if(thumbnail)SDL_DestroyTexture(thumbnail);text.reset();SDL_DestroyRenderer(loading_renderer);
-        logf("timing: prepare_ms=%u cancelled=%d", SDL_GetTicks()-started_at, (int)prepare_cancelled_.load());
-        if (prepare_cancelled_) { error.clear(); return false; }
-
-        if (prepare_thread_.joinable()) {
-            log_line("player: joining prepare worker");
-            prepare_thread_.join();
-            log_line("player: prepare worker joined");
-        }
-
-        if (!prepare_success_.load()) {
-            error = prepare_error_.empty() ? "stream preparation failed" : prepare_error_;
-            return false;
-        }
-
-        return true;
-    }
-
-    bool init_sdl(std::string& error) {
-        log_line("player: SDL_Init");
-        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0) {
-            error = std::string("SDL_Init failed: ") + SDL_GetError();
-            return false;
-        }
-
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-
-        const AppletOperationMode mode = appletGetOperationMode();
-        int width = mode == AppletOperationMode_Console ? 1920 : 1280;
-        int height = mode == AppletOperationMode_Console ? 1080 : 720;
-
-        window_ = SDL_CreateWindow("KaiTube Native Player", 0, 0, width, height, SDL_WINDOW_SHOWN | SDL_WINDOW_OPENGL);
-        if (!window_) {
-            error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
-            return false;
-        }
-        SDL_ShowWindow(window_);
-
-        gl_context_ = SDL_GL_CreateContext(window_);
-        if (!gl_context_) {
-            error = std::string("SDL_GL_CreateContext failed: ") + SDL_GetError();
-            return false;
-        }
-
-        SDL_GL_MakeCurrent(window_, gl_context_);
-        SDL_GL_SetSwapInterval(1);
-        SDL_GameControllerEventState(SDL_ENABLE);
-
-        for (int i = 0; i < SDL_NumJoysticks(); i++) {
-            if (SDL_IsGameController(i)) {
-                auto* controller = SDL_GameControllerOpen(i);
-                if (controller) {
-                    game_controllers_.push_back(controller);
-                    has_game_controller_ = true;
-                }
-            } else {
-                auto* joystick = SDL_JoystickOpen(i);
-                if (joystick) {
-                    joysticks_.push_back(joystick);
-                }
-            }
-        }
-
-        return true;
-    }
-
-    bool init_mpv(std::string& error) {
-        log_line("player: setlocale begin");
-        const char* locale = std::setlocale(LC_NUMERIC, "C");
-        logf("player: setlocale end result=%s", locale ? locale : "null");
-#if defined(_POSIX_TIMERS) && _POSIX_TIMERS > 0 && defined(CLOCK_MONOTONIC)
-        log_line("player: monotonic clock preflight begin");
-        struct timespec now = {};
-        errno = 0;
-        int clock_result = clock_gettime(CLOCK_MONOTONIC, &now);
-        logf("player: monotonic clock preflight end result=%d errno=%d", clock_result, errno);
-        if (clock_result != 0) {
-            error = "Monotonic clock unavailable; mpv startup cancelled before abort";
-            return false;
-        }
-#endif
-        log_line("player: mpv_create begin");
-        mpv_ = mpv_create();
-        logf("player: mpv_create end handle=%p", static_cast<void*>(mpv_));
-        if (!mpv_) {
-            error = "mpv_create failed";
-            return false;
-        }
-
-        mpv_request_log_messages(mpv_, "info");
-        auto option = [this](const char* name, const char* value) {
-            logf("player: mpv option begin name=%s", name);
-            const int rc = mpv_set_option_string(mpv_, name, value);
-            logf("player: mpv option end name=%s rc=%d", name, rc);
-            return rc;
-        };
-        option("vo", "libmpv");
-        option("hwdec", "no");
-        log_line("player: software decode; NVTEGRA disabled for Switch 2");
-        option("profile", "sw-fast");
-        option("osc", "no");
-        option("terminal", "yes");
-        option("input-terminal", "no");
-        option("msg-level", "all=v");
-        option("config", "no");
-        option("keep-open", "yes");
-        option("force-seekable", "no");
-        option("ytdl", "no");
-        option("tls-verify", "yes");
-        option("tls-ca-file", "romfs:/certs/cacert.pem");
-        option("access-references", "yes");
-        if (!active_local_media_path_.empty()) {
-            option("load-unsafe-playlists", "yes");
-            option(
-                "demuxer-lavf-o", "protocol_whitelist=file,http,https,tcp,tls,crypto,data,subfile");
-        }
-        const bool is_hls = contains_case_insensitive(active_quality_label_, "hls");
-        if (is_hls) {
-            const std::string hls_bitrate = active_hls_bitrate_ > 0
-                ? std::to_string(active_hls_bitrate_)
-                : std::string("max");
-            option("hls-bitrate", hls_bitrate.c_str());
-            option("load-unsafe-playlists", "yes");
-            option(
-                "demuxer-lavf-o",
-                "protocol_whitelist=file,http,https,tcp,tls,crypto,data,subfile");
-            // The visionOS HLS master offers original + AI-dubbed audio with no
-            // DEFAULT; prefer the original language so mpv doesn't pick the dub.
-            if (!active_audio_language_.empty()) {
-                option("alang", active_audio_language_.c_str());
-                logf("player: prefer audio language=%s", active_audio_language_.c_str());
-            }
-        }
-        if (use_stream_bridge_) {
-            option(
-                "demuxer-lavf-o", "protocol_whitelist=file,http,https,tcp,tls,crypto,data,switchcache");
-        }
-        // Use Android UA for YouTube CDN to avoid rejection
-        const bool is_youtube_stream = contains_case_insensitive(active_url_, "googlevideo.com")
-            || contains_case_insensitive(active_url_, "youtube.com");
-        option("user-agent",
-            is_youtube_stream ? kDownloadUserAgent : kUserAgent);
-        if (!active_referer_.empty()) {
-            option("referrer", active_referer_.c_str());
-        }
-        if (!active_http_header_fields_.empty()) {
-            option("http-header-fields", active_http_header_fields_.c_str());
-        }
-
-        if (use_stream_bridge_ && mpv_stream_cb_add_ro(mpv_, "switchcache", this, &SwitchPlayer::stream_open) < 0) {
-            error = "mpv stream callback setup failed";
-            return false;
-        }
-
-        log_line("player: mpv_initialize begin");
-        const int init_rc = mpv_initialize(mpv_);
-        logf("player: mpv_initialize end rc=%d", init_rc);
-        if (init_rc < 0) {
-            error = std::string("mpv_initialize failed: ") + mpv_error_string(init_rc);
-            return false;
-        }
-
-        mpv_request_log_messages(mpv_, "warn");
-        mpv_set_wakeup_callback(mpv_, &SwitchPlayer::on_mpv_wakeup, this);
-
-        mpv_opengl_init_params gl_init{};
-        gl_init.get_proc_address = &SwitchPlayer::get_proc_address;
-        gl_init.get_proc_address_ctx = nullptr;
-
-        int advanced_control = 1;
-        mpv_render_param params[] = {
-            {MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL)},
-            {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init},
-            {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced_control},
-            {MPV_RENDER_PARAM_INVALID, nullptr},
-        };
-
-        log_line("player: mpv_render_context_create begin");
-        const int render_rc = mpv_render_context_create(&render_context_, mpv_, params);
-        logf("player: mpv_render_context_create end rc=%d", render_rc);
-        if (render_rc < 0) {
-            error = std::string("mpv_render_context_create failed: ") + mpv_error_string(render_rc);
-            return false;
-        }
-
-        mpv_render_context_set_update_callback(render_context_, &SwitchPlayer::on_render_update, this);
-        render_update_pending_.store(true);
-        return true;
-    }
-
-    void destroy_mpv() {
-        if (render_context_) {
-            mpv_render_context_set_update_callback(render_context_, nullptr, nullptr);
-            mpv_render_context_free(render_context_);
-            render_context_ = nullptr;
-        }
-
-        if (mpv_) {
-            mpv_set_wakeup_callback(mpv_, nullptr, nullptr);
-            mpv_destroy(mpv_);
-            mpv_ = nullptr;
-        }
-    }
-
-    bool load_file(std::string& error) {
-        const std::string playback_url = use_stream_bridge_ ? std::string(kProtocolPrefix) + "playback" : active_url_;
-        logf("player: loadfile url=%s", playback_url.c_str());
-        const char* command[] = {"loadfile", playback_url.c_str(), nullptr};
-        if (mpv_command(mpv_, command) < 0) {
-            error = "mpv loadfile failed";
-            return false;
-        }
-
-        load_started_at_ = std::chrono::steady_clock::now();
-        file_loaded_ = false;
-        pending_external_audio_attach_ = !active_external_audio_url_.empty();
-        return true;
-    }
-
-    void attach_external_audio_if_needed() {
-        if (!pending_external_audio_attach_ || audio_attach_attempted_ || audio_cache_fd_ < 0 || !mpv_) {
-            return;
-        }
-
-        if (!audio_download_done_.load() && audio_downloaded_bytes_.load() < audio_prefetch_min_bytes_) {
-            if (!audio_wait_logged_) {
-                audio_wait_logged_ = true;
-                logf("player: waiting for audio prefetch bytes=%zu need=%zu",
-                     audio_downloaded_bytes_.load(),
-                     audio_prefetch_min_bytes_);
-            }
-            return;
-        }
-
-        if (audio_download_done_.load() && !audio_download_success_.load()) {
-            pending_external_audio_attach_ = false;
-            audio_attach_attempted_ = true;
-            logf("player: audio prefetch unavailable error=%s", audio_download_error_.c_str());
-            show_osd_message(newpipe::tr("player/osd/audio_download_failed"), 2500);
-            return;
-        }
-
-        pending_external_audio_attach_ = false;
-        audio_attach_attempted_ = true;
-        if (!first_frame_rendered_) {
-            set_loading_status(
-                newpipe::tr("player/loading/opening_media_stream"),
-                newpipe::tr("player/loading/attaching_audio_track"));
-        }
-        const char* audio_url = "switchcache://audio";
-        logf("player: add external audio url=%s", audio_url);
-        const char* audio_command[] = {"audio-add", audio_url, "select", nullptr};
-        if (mpv_command_async(mpv_, 0, audio_command) < 0) {
-            log_line("player: mpv audio-add failed, continuing video-only");
-            show_osd_message(newpipe::tr("player/osd/audio_attach_failed"), 2500);
-            return;
-        }
-
-        log_line("player: external audio attach queued");
-    }
-
-    void maybe_attach_external_audio() {
-        if (!pending_external_audio_attach_ || audio_attach_attempted_) {
-            return;
-        }
-        attach_external_audio_if_needed();
-    }
-
-    // True when the active video stream (progressive / tokenless UMP direct URL)
-    // finished downloading unsuccessfully after already delivering some bytes.
-    // A tokenless UMP URL 403s mid-stream once the initial CDN burst is spent
-    // (no PoToken on-device); mpv then stalls forever instead of ending, so we
-    // watch this to trigger a graceful fallback to the reliable progressive
-    // stream (e.g. 360p) even after playback has started.
-    bool video_stream_failed_midstream() {
+    bool video_stream_failed_midstream() const {
         if (!use_stream_bridge_ || stream_abort_.load()) {
             return false;
         }
         std::lock_guard<std::mutex> lock(stream_mutex_);
-        return stream_download_done_ && !stream_download_success_ && streamed_bytes_ > 0;
+        return stream_download_done_ && !stream_download_success_;
     }
 
-    bool retry_with_fallback(std::string& error) {
-        if (fallback_attempted_ || fallback_url_.empty()) {
+    bool audio_stream_failed_midstream() const {
+        if (active_external_audio_url_.empty() || audio_download_abort_.load()) {
             return false;
         }
-
-        fallback_attempted_ = true;
-        logf("player: retry with fallback quality=%s url=%s",
-             fallback_quality_label_.c_str(),
-             fallback_url_.c_str());
-        set_loading_status(
-            newpipe::tr("player/loading/stream_720_failed"),
-            newpipe::tr("player/loading/fallback_safe_stream"));
-
-        destroy_mpv();
-        stop_stream_bridge();
-        stop_audio_prefetch();
-        if (!active_local_media_path_.empty()) {
-            std::remove(active_local_media_path_.c_str());
-            active_local_media_path_.clear();
-        }
-        if (!active_external_audio_local_path_.empty()) {
-            std::remove(active_external_audio_local_path_.c_str());
-            active_external_audio_local_path_.clear();
-        }
-
-        active_url_ = fallback_url_;
-        active_referer_ = fallback_referer_;
-        active_http_header_fields_ = fallback_http_header_fields_;
-        active_quality_label_ = fallback_quality_label_;
-        active_hls_bitrate_ = 0;
-        active_external_audio_url_ = fallback_external_audio_url_;
-        active_use_ump_ = false;
-        pending_external_audio_attach_ = false;
-        active_is_live_ = false;
-
-        if (!start_stream_bridge_if_needed(error)) {
-            return false;
-        }
-        start_audio_prefetch_if_needed();
-        if (!init_mpv(error)) {
-            return false;
-        }
-        if (!load_file(error)) {
-            return false;
-        }
-
-        first_frame_rendered_ = false;
-        file_loaded_ = false;
-        terminal_error_.clear();
-        mpv_events_pending_.store(true);
-        render_update_pending_.store(true);
-        return true;
+        return audio_download_done_.load() && !audio_download_success_.load();
     }
 
-    void loop() {
-        bool running = true;
-        bool paused = false;
-        bool force_redraw = true;
-        int loading_phase = 0;
-
-        while (running) {
-            SDL_Event event;
-            while (SDL_PollEvent(&event)) {
-                if (event.type == SDL_QUIT) {
-                    running = false;
-                } else if (event.type == SDL_CONTROLLERBUTTONDOWN) {
-                    handle_controller_button(event.cbutton.button, running, paused, force_redraw);
-                } else if (!has_game_controller_ && event.type == SDL_JOYBUTTONDOWN) {
-                    handle_joy_button(event.jbutton.button, running, paused, force_redraw);
-                } else if (!has_game_controller_ && event.type == SDL_JOYHATMOTION) {
-                    handle_hat(event.jhat.value, force_redraw);
-                }
-            }
-
-            if (mpv_events_pending_.exchange(false) && !drain_mpv_events()) {
-                running = false;
-            }
-
-            maybe_attach_external_audio();
-
-            // Once the first frame is up, mpv no longer triggers the initial
-            // fallback path. If the video stream then dies mid-download (e.g. a
-            // tokenless UMP URL 403ing after the burst), switch to the reliable
-            // progressive fallback and restart instead of freezing forever.
-            if (first_frame_rendered_ && !fallback_attempted_ && !fallback_url_.empty()
-                && video_stream_failed_midstream()) {
-                std::string fallback_error;
-                log_line("player: mid-stream download failure, falling back to safe stream");
-                if (retry_with_fallback(fallback_error)) {
-                    loading_phase = 0;
-                    force_redraw = true;
-                    continue;
-                }
-                if (!fallback_error.empty()) {
-                    terminal_error_ = fallback_error;
-                    logf("player: mid-stream fallback failed error=%s", fallback_error.c_str());
-                    running = false;
-                    continue;
-                }
-            }
-
-            bool frame_ready = false;
-            if (render_context_ && render_update_pending_.exchange(false)) {
-                frame_ready = (mpv_render_context_update(render_context_) & MPV_RENDER_UPDATE_FRAME) != 0;
-            }
-
-            if (!first_frame_rendered_) {
-                if (!file_loaded_ && !fallback_attempted_ && !fallback_url_.empty()
-                    && std::chrono::steady_clock::now() - load_started_at_ > std::chrono::seconds(30)) {
-                    std::string fallback_error;
-                    log_line("player: load timeout before file-loaded, attempting fallback");
-                    if (retry_with_fallback(fallback_error)) {
-                        loading_phase = 0;
-                        continue;
-                    }
-                    if (!fallback_error.empty()) {
-                        terminal_error_ = fallback_error;
-                        logf("player: fallback after timeout failed error=%s", fallback_error.c_str());
-                        running = false;
-                        continue;
-                    }
-                }
-
-                if (frame_ready) {
-                    render_frame();
-                    first_frame_rendered_ = true;
-                    refresh_osd_snapshot(true);
-                    show_osd_message(newpipe::tr("player/osd/playback_ready"), 3500);
-                    force_redraw = paused;
-                    set_loading_status(
-                        newpipe::tr("player/loading/playback_started"),
-                        active_quality_label_.empty()
-                            ? newpipe::tr("player/loading/video_frame_ready")
-                            : clamp_text(uppercase_ascii(active_quality_label_), 40));
-                    continue;
-                }
-
-                render_loading_screen(loading_phase);
-                loading_phase = (loading_phase + 1) % 12;
-                SDL_Delay(50);
-                continue;
-            }
-
-            bool should_render = force_redraw || frame_ready || paused || osd_pinned_ || is_temporary_osd_visible();
-            if (should_render) {
-                render_frame();
-                force_redraw = paused;
-                if (!frame_ready) {
-                    SDL_Delay(16);
-                }
-            } else {
-                SDL_Delay(10);
-            }
-        }
-    }
-
-    void handle_controller_button(Uint8 button, bool& running, bool& paused, bool& force_redraw) {
-        if (std::chrono::steady_clock::now() < player_input_ready_at_) {
-            logf("player: ignored early controller button=%u", static_cast<unsigned int>(button));
-            return;
-        }
-        if (!first_frame_rendered_ && button == SDL_CONTROLLER_BUTTON_A) {
-            log_line("player: ignored pause during loading");
-            return;
-        }
-        logf("player: controller button=%u", static_cast<unsigned int>(button));
-        switch (button) {
-            case SDL_CONTROLLER_BUTTON_A:
-                running = false;
-                break;
-            case SDL_CONTROLLER_BUTTON_B:
-                toggle_pause(paused, force_redraw);
-                break;
-            case SDL_CONTROLLER_BUTTON_X:
-            case SDL_CONTROLLER_BUTTON_Y:
-                toggle_osd(force_redraw);
-                break;
-            case SDL_CONTROLLER_BUTTON_DPAD_UP:
-                change_volume(5, force_redraw);
-                break;
-            case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-                change_volume(-5, force_redraw);
-                break;
-            case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
-                seek_relative(-kShortSeekSeconds, force_redraw);
-                break;
-            case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
-                seek_relative(kShortSeekSeconds, force_redraw);
-                break;
-            case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
-                seek_relative(-kLongSeekSeconds, force_redraw);
-                break;
-            case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
-                seek_relative(kLongSeekSeconds, force_redraw);
-                break;
-            default:
-                break;
-        }
-    }
-
-    void handle_joy_button(Uint8 button, bool& running, bool& paused, bool& force_redraw) {
-        if (std::chrono::steady_clock::now() < player_input_ready_at_) {
-            logf("player: ignored early joystick button=%u", static_cast<unsigned int>(button));
-            return;
-        }
-        if (!first_frame_rendered_ && button == 0) {
-            log_line("player: ignored joystick pause during loading");
-            return;
-        }
-        logf("player: joystick button=%u", static_cast<unsigned int>(button));
-        switch (button) {
-            case 0:
-                running = false;
-                break;
-            case 1:
-                toggle_pause(paused, force_redraw);
-                break;
-            case 2:
-            case 3:
-                toggle_osd(force_redraw);
-                break;
-            case 13:
-                change_volume(5, force_redraw);
-                break;
-            case 15:
-                change_volume(-5, force_redraw);
-                break;
-            // HidNpadButton bit order: 6 L, 7 R, 12 Left, 14 Right.
-            case 12:
-                seek_relative(-kShortSeekSeconds, force_redraw);
-                break;
-            case 14:
-                seek_relative(kShortSeekSeconds, force_redraw);
-                break;
-            case 6:
-                seek_relative(-kLongSeekSeconds, force_redraw);
-                break;
-            case 7:
-                seek_relative(kLongSeekSeconds, force_redraw);
-                break;
-            default:
-                break;
-        }
-    }
-
-    void handle_hat(Uint8 hat_value, bool& force_redraw) {
-        if (hat_value & SDL_HAT_UP) {
-            change_volume(5, force_redraw);
-        } else if (hat_value & SDL_HAT_DOWN) {
-            change_volume(-5, force_redraw);
-        } else if (hat_value & SDL_HAT_LEFT) {
-            seek_relative(-kShortSeekSeconds, force_redraw);
-        } else if (hat_value & SDL_HAT_RIGHT) {
-            seek_relative(kShortSeekSeconds, force_redraw);
-        }
-    }
-
-    void toggle_pause(bool& paused, bool& force_redraw) {
-        if (!mpv_) {
-            return;
-        }
-
-        const char* command[] = {"cycle", "pause", nullptr};
-        mpv_command(mpv_, command);
-        paused = !paused;
-        last_pause_state_ = paused;
-        show_osd_message(
-            paused ? newpipe::tr("player/status/paused")
-                   : newpipe::tr("player/status/playing"),
-            3000);
-        refresh_osd_snapshot(true);
-        logf("player: pause toggled paused=%d", paused ? 1 : 0);
-        force_redraw = true;
-    }
-
-    void change_volume(int delta, bool& force_redraw) {
-        if (!mpv_) {
-            return;
-        }
-
-        const std::string delta_text = std::to_string(delta);
-        const char* command[] = {"add", "volume", delta_text.c_str(), nullptr};
-        mpv_command(mpv_, command);
-        last_volume_ = clamp_double(last_volume_ + static_cast<double>(delta), 0.0, 130.0);
-        show_osd_message(
-            newpipe::tr("player/osd/volume", static_cast<int>(std::lround(last_volume_))),
-            2200);
-        refresh_osd_snapshot(true);
-        logf("player: volume delta=%d", delta);
-        force_redraw = true;
-    }
-
-    // Fraction of the stream sitting in the cache files. Returns nothing when the
-    // amount cannot be established, which keeps callers from guessing.
     std::optional<double> buffered_ratio() const {
         if (!use_stream_bridge_) {
             return std::nullopt;
@@ -2599,8 +1495,6 @@ private:
             ratio = static_cast<double>(downloaded) / static_cast<double>(stream_total_bytes_);
         }
 
-        // A split audio track is downloaded on its own thread and can lag behind the
-        // video, and a seek has to land inside both caches.
         if (!active_external_audio_url_.empty()) {
             if (audio_download_done_.load() && audio_download_success_.load()) {
                 // fully cached, video ratio decides
@@ -2617,315 +1511,220 @@ private:
         return clamp_double(ratio, 0.0, 1.0);
     }
 
-    // Last position a seek can currently reach, in seconds. Bytes are mapped onto
-    // time linearly, which is only an approximation for a variable bitrate track but
-    // errs on the conservative side often enough to be a useful guard. Returns
-    // nothing when the whole stream is cached or the limit cannot be computed, in
-    // which case seeking is left entirely to mpv.
-    std::optional<double> buffered_seek_limit_seconds() const {
-        if (last_duration_ <= 1.0) {
-            return std::nullopt;
+    void start_prepare(bool fallback_mode) {
+        if (prepare_thread_.joinable()) {
+            prepare_thread_.join();
         }
+        prepare_error_.clear();
+        prepare_done_.store(false);
+        prepare_success_.store(false);
+        prepare_cancelled_ = false;
 
-        const auto ratio = buffered_ratio();
-        if (!ratio.has_value() || *ratio >= 0.999) {
-            return std::nullopt;
-        }
+        prepare_thread_ = std::thread([this, fallback_mode]() {
+            HttpCancelScope cancel_scope(&prepare_cancelled_);
+            std::string error;
+            bool ok = false;
+            try {
+                ok = fallback_mode ? activate_fallback_stream(error) : prepare_stream(error);
+            } catch (const std::exception& ex) {
+                error = std::string("prepare exception: ") + ex.what();
+            } catch (...) {
+                error = "unknown prepare exception";
+            }
+            logf("player: prepare worker returning ok=%d fallback=%d", ok ? 1 : 0, fallback_mode ? 1 : 0);
+            if (!ok) {
+                prepare_error_ = std::move(error);
+            }
 
-        return last_duration_ * *ratio;
+            prepare_success_.store(ok);
+            prepare_done_.store(true);
+        });
     }
 
-    bool is_media_seekable() const {
-        if (!mpv_) {
+    bool wait_for_prepare(std::string& error) {
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+        auto* loading_renderer = SDL_CreateRenderer(
+            window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!loading_renderer) {
+            error = SDL_GetError();
+            return false;
+        }
+        auto text = std::make_unique<NativeText>(loading_renderer);
+        text->load("romfs:/font/ui.ttf");
+        auto* thumbnail = text->thumbnail(request_.thumbnail_jpeg);
+        const Uint32 started_at = SDL_GetTicks();
+        PadState loading_pad;
+        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+        padInitializeDefault(&loading_pad);
+        AppletOperationMode last_mode = appletGetOperationMode();
+
+        while (!prepare_done_.load()) {
+            const AppletOperationMode cur_mode = appletGetOperationMode();
+            if (cur_mode != last_mode) {
+                last_mode = cur_mode;
+                SDL_SetWindowSize(
+                    window_,
+                    cur_mode == AppletOperationMode_Console ? 1920 : 1280,
+                    cur_mode == AppletOperationMode_Console ? 1080 : 720);
+            }
+
+            padUpdate(&loading_pad);
+            const u64 down = padGetButtonsDown(&loading_pad);
+            if ((down & (HidNpadButton_B | HidNpadButton_Plus)) || !appletMainLoop()) {
+                prepare_cancelled_ = true;
+            }
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) {
+                if (event.type == SDL_QUIT) {
+                    prepare_cancelled_ = true;
+                }
+            }
+            if (prepare_cancelled_) {
+                stream_abort_ = true;
+                audio_download_abort_ = true;
+                stream_cv_.notify_all();
+                audio_cv_.notify_all();
+                set_loading_status(newpipe::ui("Annullamento..."), newpipe::ui("B - Indietro"));
+            }
+
+            int w = 0, h = 0;
+            SDL_GetRendererOutputSize(loading_renderer, &w, &h);
+            const float scale = h / 720.0f;
+            auto unit = [&](int n) { return static_cast<int>(n * scale); };
+            SDL_SetRenderDrawColor(loading_renderer, 6, 9, 16, 255);
+            SDL_RenderClear(loading_renderer);
+            if (thumbnail) {
+                SDL_Rect box{0, 0, w, h};
+                SDL_RenderCopy(loading_renderer, thumbnail, nullptr, &box);
+            }
+            SDL_SetRenderDrawBlendMode(loading_renderer, SDL_BLENDMODE_BLEND);
+            // Subtle dark vignette over background thumbnail.
+            SDL_SetRenderDrawColor(loading_renderer, 6, 9, 16, 138);
+            SDL_Rect shade{0, 0, w, h};
+            SDL_RenderFillRect(loading_renderer, &shade);
+            SDL_SetRenderDrawColor(loading_renderer, 4, 7, 13, 140);
+            SDL_Rect top_vignette{0, 0, w, unit(96)};
+            SDL_RenderFillRect(loading_renderer, &top_vignette);
+            SDL_SetRenderDrawColor(loading_renderer, 4, 7, 13, 195);
+            SDL_Rect bot_vignette{0, h - unit(136), w, unit(136)};
+            SDL_RenderFillRect(loading_renderer, &bot_vignette);
+            // Centered spinner disc + 12 rotating dots.
+            const int disc = unit(72);
+            SDL_Rect disc_rect{w / 2 - disc / 2, h / 2 - disc / 2, disc, disc};
+            SDL_SetRenderDrawColor(loading_renderer, 12, 16, 26, 185);
+            SDL_RenderFillRect(loading_renderer, &disc_rect);
+            SDL_SetRenderDrawColor(loading_renderer, 58, 70, 96, 160);
+            SDL_RenderDrawRect(loading_renderer, &disc_rect);
+            const int step = static_cast<int>((SDL_GetTicks() / 65) % 12);
+            const int dot_sz = std::max(4, unit(6));
+            for (int i = 0; i < 12; ++i) {
+                const double angle = (i * 2.0 * 3.14159265) / 12.0;
+                const int age = (i - step + 12) % 12;
+                const int r_dist = unit(22);
+                SDL_Rect dot{
+                    w / 2 + static_cast<int>(std::cos(angle) * r_dist) - dot_sz / 2,
+                    h / 2 + static_cast<int>(std::sin(angle) * r_dist) - dot_sz / 2,
+                    dot_sz,
+                    dot_sz};
+                if (age == 0) {
+                    SDL_SetRenderDrawColor(loading_renderer, 255, 82, 107, 255);
+                } else if (age <= 2) {
+                    SDL_SetRenderDrawColor(loading_renderer, 255, 130, 148, 220 - age * 25);
+                } else {
+                    const Uint8 alpha = static_cast<Uint8>(std::max(45, 190 - age * 14));
+                    SDL_SetRenderDrawColor(loading_renderer, 235, 240, 248, alpha);
+                }
+                SDL_RenderFillRect(loading_renderer, &dot);
+            }
+            const auto [status_title, status_detail] = get_loading_status();
+            const std::string status_line = prepare_cancelled_
+                ? newpipe::ui("Annullamento...")
+                : (!status_detail.empty() && status_detail != request_.title
+                    ? status_title + "  •  " + status_detail
+                    : status_title);
+            text->draw(request_.title, unit(32), h - unit(92), unit(24), {245, 247, 252, 255}, w - unit(64));
+            if (!status_line.empty()) {
+                text->draw(status_line, unit(32), h - unit(54), unit(18), {154, 168, 194, 255}, w - unit(64));
+            }
+            SDL_RenderPresent(loading_renderer);
+            SDL_PumpEvents();
+            SDL_Delay(16);
+        }
+
+        if (thumbnail) {
+            SDL_DestroyTexture(thumbnail);
+        }
+        text.reset();
+        SDL_DestroyRenderer(loading_renderer);
+
+        if (prepare_thread_.joinable()) {
+            log_line("player: joining prepare worker");
+            prepare_thread_.join();
+            log_line("player: prepare worker joined");
+        }
+
+        logf("timing: prepare_ms=%u cancelled=%d",
+             SDL_GetTicks() - started_at,
+             static_cast<int>(prepare_cancelled_.load()));
+        if (prepare_cancelled_) {
+            error.clear();
             return false;
         }
 
-        int flag = 0;
-        if (mpv_get_property(mpv_, "seekable", MPV_FORMAT_FLAG, &flag) < 0) {
-            // Property not readable yet: let mpv reject the command itself instead of
-            // refusing the input here.
-            return true;
+        if (!prepare_success_.load()) {
+            error = prepare_error_.empty() ? "stream preparation failed" : prepare_error_;
+            return false;
         }
-        return flag != 0;
+
+        return true;
     }
 
-    void seek_relative(double delta_seconds, bool& force_redraw) {
-        if (!mpv_ || !first_frame_rendered_.load()) {
-            return;
+    bool init_sdl(std::string& error) {
+        log_line("player: SDL_Init");
+        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
+            error = std::string("SDL_Init failed: ") + SDL_GetError();
+            return false;
         }
 
-        force_redraw = true;
-        if (active_is_live_) {
-            show_osd_message(newpipe::tr("player/osd/seek_live"), 2000);
-            return;
+        const AppletOperationMode mode = appletGetOperationMode();
+        const int width = mode == AppletOperationMode_Console ? 1920 : 1280;
+        const int height = mode == AppletOperationMode_Console ? 1080 : 720;
+
+        window_ = SDL_CreateWindow("KaiTube Native Player", 0, 0, width, height, SDL_WINDOW_SHOWN);
+        if (!window_) {
+            error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
+            return false;
         }
-
-        refresh_osd_snapshot(true);
-        if (last_duration_ <= 1.0 || !is_media_seekable()) {
-            show_osd_message(newpipe::tr("player/osd/seek_unavailable"), 2000);
-            return;
-        }
-
-        // Stop just short of the end so a forward seek cannot run into EOF.
-        double target = clamp_double(
-            last_time_pos_ + delta_seconds, 0.0, std::max(0.0, last_duration_ - 1.0));
-
-        bool limited = false;
-        if (const auto limit = buffered_seek_limit_seconds()) {
-            // Stay a couple of seconds inside the buffered edge: the demuxer reads
-            // ahead of the position it seeks to.
-            const double safe_limit = std::max(0.0, *limit - 2.0);
-            if (target > safe_limit) {
-                target = safe_limit;
-                limited = true;
-            }
-
-            if (delta_seconds > 0.0 && target <= last_time_pos_ + 0.5) {
-                show_osd_message(
-                    newpipe::tr("player/osd/seek_buffer_limit", format_playback_time(*limit)), 2500);
-                logf("player: seek refused, buffered up to %.1fs pos=%.1fs", *limit, last_time_pos_);
-                return;
-            }
-        }
-
-        char target_text[32];
-        std::snprintf(target_text, sizeof(target_text), "%.3f", target);
-        const char* command[] = {"seek", target_text, "absolute", nullptr};
-        // Async: a seek on the cache bridge can block on file IO, and this runs on
-        // the render thread.
-        if (mpv_command_async(mpv_, 0, command) < 0) {
-            show_osd_message(newpipe::tr("player/osd/seek_unavailable"), 2000);
-            return;
-        }
-
-        last_time_pos_ = target;
-        osd_time_hold_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
-        show_osd_message(
-            newpipe::tr(
-                "player/osd/seek",
-                format_playback_time(target),
-                format_playback_time(last_duration_)),
-            2500);
-        logf("player: seek delta=%.1f target=%.3f limited=%d",
-             delta_seconds,
-             target,
-             limited ? 1 : 0);
-    }
-
-    void render_loading_screen(int phase) {
-        int width = 1280;
-        int height = 720;
-        SDL_GL_GetDrawableSize(window_, &width, &height);
-
-        glViewport(0, 0, width, height);
-        glClearColor(0.02f, 0.02f, 0.02f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        const int panel_w = width * 2 / 3;
-        const int panel_h = height / 3;
-        const int panel_x = (width - panel_w) / 2;
-        const int panel_y = (height - panel_h) / 2;
-        fill_rect(panel_x, panel_y, panel_w, panel_h, height, 0.10f, 0.10f, 0.10f);
-
-        const int cx = width / 2;
-        const int cy = height / 2 - height / 20;
-        const int radius = std::min(width, height) / 12;
-        const int dot_size = std::max(14, std::min(width, height) / 32);
-
-        for (int i = 0; i < 12; i++) {
-            const float angle = (static_cast<float>(i) / 12.0f) * 2.0f * kPi;
-            const int x = static_cast<int>(std::round(cx + std::cos(angle) * radius)) - dot_size / 2;
-            const int y = static_cast<int>(std::round(cy + std::sin(angle) * radius)) - dot_size / 2;
-            const int active = (phase + 12 - i) % 12;
-            const float shade = active == 0 ? 1.0f : std::max(0.25f, 0.88f - static_cast<float>(active) * 0.08f);
-            fill_rect(x, y, dot_size, dot_size, height, shade, shade, shade);
-        }
-
-        const auto [title, detail] = get_loading_status();
-        const int title_scale = std::max(3, height / 240);
-        const int detail_scale = std::max(2, height / 320);
-        const int title_y = cy + radius + dot_size + height / 30;
-        const int detail_y = title_y + title_scale * 9;
-
-        if (!title.empty()) {
-            draw_text_line(
-                (width - measure_text_width(title, title_scale)) / 2,
-                title_y,
-                title_scale,
-                height,
-                title,
-                0.92f,
-                0.92f,
-                0.92f);
-        }
-
-        if (!detail.empty()) {
-            draw_text_line(
-                (width - measure_text_width(detail, detail_scale)) / 2,
-                detail_y,
-                detail_scale,
-                height,
-                detail,
-                0.65f,
-                0.65f,
-                0.65f);
-        }
-
-        SDL_GL_SwapWindow(window_);
-        glFinish();
-    }
-
-    bool drain_mpv_events() {
-        while (true) {
-            mpv_event* event = mpv_wait_event(mpv_, 0);
-            if (!event || event->event_id == MPV_EVENT_NONE) {
-                return true;
-            }
-
-            if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
-                const auto* message = static_cast<mpv_event_log_message*>(event->data);
-                if (message && message->prefix && message->level && message->text) {
-                    std::string text = message->text;
-                    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
-                        text.pop_back();
-                    }
-                    logf("player: mpv [%s] %s: %s",
-                         message->level,
-                         message->prefix,
-                         text.c_str());
-                }
-                continue;
-            }
-
-            if (event->event_id == MPV_EVENT_START_FILE) {
-                set_loading_status(
-                    newpipe::tr("player/loading/opening_media_stream"),
-                    use_stream_bridge_ ? newpipe::tr("player/loading/reading_stream_buffer")
-                                       : newpipe::tr("player/loading/contacting_video_cdn"));
-                continue;
-            }
-
-            if (event->event_id == MPV_EVENT_FILE_LOADED) {
-                file_loaded_ = true;
-                maybe_attach_external_audio();
-                log_line("player: mpv file-loaded event");
-                std::string detail = active_quality_label_.empty()
-                    ? newpipe::tr("player/loading/buffering_first_frame")
-                    : active_is_live_ ? active_quality_label_ + " " + newpipe::tr("player/status/live")
-                                      : active_quality_label_;
-                set_loading_status(newpipe::tr("player/loading/buffering_first_frame"), detail);
-                continue;
-            }
-
-            if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
-                log_line("player: mpv audio-reconfig event");
-                continue;
-            }
-
-            if (event->event_id == MPV_EVENT_END_FILE) {
-                const auto* end_file = static_cast<mpv_event_end_file*>(event->data);
-                std::string reason = end_file ? end_reason_to_string(end_file->reason) : "unknown";
-                logf("player: mpv end-file reason=%s", reason.c_str());
-                if (end_file && end_file->reason == MPV_END_FILE_REASON_REDIRECT) {
-                    set_loading_status(
-                        newpipe::tr("player/loading/opening_media_stream"),
-                        newpipe::tr("player/loading/following_playlist_redirect"));
-                    continue;
-                }
-                if (end_file && end_file->reason == MPV_END_FILE_REASON_ERROR) {
-                    if (!first_frame_rendered_) {
-                        std::string fallback_error;
-                        if (retry_with_fallback(fallback_error)) {
-                            continue;
-                        }
-                        if (!fallback_error.empty()) {
-                            logf("player: fallback failed error=%s", fallback_error.c_str());
-                        }
-                    }
-                    terminal_error_ = end_file->error != 0
-                        ? std::string("mpv load failed: ") + mpv_error_string(end_file->error)
-                        : "mpv load failed";
-                }
-                return false;
-            }
-
-            if (event->event_id == MPV_EVENT_SHUTDOWN) {
-                if (terminal_error_.empty()) {
-                    terminal_error_ = "mpv shutdown";
-                }
-                log_line("player: mpv shutdown");
-                return false;
-            }
-        }
-    }
-
-    void render_frame() {
-        int width = 1280;
-        int height = 720;
-        SDL_GL_GetDrawableSize(window_, &width, &height);
-
-        glViewport(0, 0, width, height);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        mpv_opengl_fbo fbo{};
-        fbo.fbo = 0;
-        fbo.w = width;
-        fbo.h = height;
-        fbo.internal_format = 0;
-
-        int flip_y = 1;
-        mpv_render_param params[] = {
-            {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
-            {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
-            {MPV_RENDER_PARAM_INVALID, nullptr},
-        };
-
-        mpv_render_context_render(render_context_, params);
-        render_playback_osd(width, height);
-        SDL_GL_SwapWindow(window_);
-        mpv_render_context_report_swap(render_context_);
+        SDL_ShowWindow(window_);
+        return true;
     }
 
     void cleanup() {
-        prepare_cancelled_=true; stream_abort_=true; audio_download_abort_=true; stream_cv_.notify_all();
-        if(prepare_thread_.joinable()) prepare_thread_.join();
+        prepare_cancelled_ = true;
+        sponsor_abort_ = true;
+        stream_abort_ = true;
+        audio_download_abort_ = true;
+        stream_cv_.notify_all();
+        audio_cv_.notify_all();
+        if (prepare_thread_.joinable()) {
+            prepare_thread_.join();
+        }
+        if (sponsor_thread_.joinable()) {
+            sponsor_thread_.join();
+        }
         stop_stream_bridge();
         stop_audio_prefetch();
-        destroy_mpv();
-
-        if (gl_context_) {
-            SDL_GL_MakeCurrent(window_, nullptr);
-            SDL_GL_DeleteContext(gl_context_);
-            gl_context_ = nullptr;
-        }
 
         if (window_) {
             SDL_DestroyWindow(window_);
             window_ = nullptr;
         }
 
-        if (prepare_thread_.joinable()) {
-            prepare_thread_.join();
-        }
         if (!active_local_media_path_.empty()) {
             std::remove(active_local_media_path_.c_str());
             active_local_media_path_.clear();
         }
-        if (!active_external_audio_local_path_.empty()) {
-            std::remove(active_external_audio_local_path_.c_str());
-            active_external_audio_local_path_.clear();
-        }
-
-        for (auto* controller : game_controllers_) {
-            SDL_GameControllerClose(controller);
-        }
-        game_controllers_.clear();
-
-        for (auto* joystick : joysticks_) {
-            SDL_JoystickClose(joystick);
-        }
-        joysticks_.clear();
 
         SDL_Quit();
         appletSetMediaPlaybackState(false);
@@ -2933,14 +1732,14 @@ private:
 
     PlaybackRequest request_;
     SDL_Window* window_ = nullptr;
-    SDL_GLContext gl_context_ = nullptr;
-    mpv_handle* mpv_ = nullptr;
     std::optional<PlaybackQualityMode> quality_override_;
     std::vector<CaptionTrack> active_captions_;
-    mpv_render_context* render_context_ = nullptr;
-    std::atomic<bool> mpv_events_pending_{false};
-    std::atomic<bool> render_update_pending_{false};
-    std::string terminal_error_;
+    std::vector<SponsorSegment> active_sponsor_segments_;
+    mutable std::mutex sponsor_mutex_;
+    std::thread sponsor_thread_;
+    std::atomic_bool sponsor_abort_{false};
+    std::atomic_bool sponsor_fetch_done_{false};
+    bool sponsor_segments_loaded_ = false;
     std::thread prepare_thread_;
     std::atomic<bool> prepare_done_{false};
     std::atomic_bool prepare_cancelled_{false};
@@ -2953,17 +1752,12 @@ private:
     std::string active_audio_language_;
     int active_hls_bitrate_ = 0;
     std::string active_external_audio_url_;
-    std::string active_external_audio_local_path_;
-    bool pending_external_audio_attach_ = false;
     std::thread audio_download_thread_;
     std::atomic<bool> audio_download_done_{false};
     std::atomic<bool> audio_download_success_{false};
     std::atomic<bool> audio_download_abort_{false};
     std::atomic<size_t> audio_downloaded_bytes_{0};
     std::string audio_download_error_;
-    size_t audio_prefetch_min_bytes_ = 0;
-    bool audio_attach_attempted_ = false;
-    bool audio_wait_logged_ = false;
     std::string fallback_url_;
     std::string fallback_referer_;
     std::string fallback_http_header_fields_;
@@ -2973,10 +1767,6 @@ private:
     bool active_is_live_ = false;
     bool fallback_attempted_ = false;
     bool use_stream_bridge_ = false;
-    bool file_loaded_ = false;
-    // Read from the mpv render/event thread and the SDL input path, so keep it atomic.
-    std::atomic<bool> first_frame_rendered_{false};
-    bool osd_pinned_ = false;
     std::thread stream_download_thread_;
     std::string stream_cache_path_;
     std::string audio_cache_path_;
@@ -2988,42 +1778,26 @@ private:
     std::condition_variable stream_cv_;
     std::condition_variable audio_cv_;
     size_t streamed_bytes_ = 0;
-    // Total byte size of each cached track when the URL advertises it, used to map
-    // downloaded bytes onto playable seconds for the seek guard and the OSD buffer
-    // bar. Never handed to mpv, see stream_open.
     uint64_t stream_total_bytes_ = 0;
     uint64_t audio_total_bytes_ = 0;
     bool stream_download_done_ = false;
     bool stream_download_success_ = false;
     std::string stream_download_error_;
     std::atomic<bool> stream_abort_{false};
-    std::vector<SDL_GameController*> game_controllers_;
-    std::vector<SDL_Joystick*> joysticks_;
-    bool has_game_controller_ = false;
     mutable std::mutex status_mutex_;
     std::string loading_title_;
     std::string loading_detail_;
     std::chrono::steady_clock::time_point last_progress_update_{};
-    std::chrono::steady_clock::time_point load_started_at_{};
-    std::chrono::steady_clock::time_point osd_visible_until_{};
-    std::chrono::steady_clock::time_point last_osd_refresh_{};
-    // While a seek is in flight mpv keeps reporting the old time-pos for a moment,
-    // so hold the OSD on the requested position instead of letting it snap back.
-    std::chrono::steady_clock::time_point osd_time_hold_until_{};
-    std::chrono::steady_clock::time_point player_input_ready_at_{};
-    std::string osd_title_ = clamp_text(uppercase_ascii(request_.title), 52);
-    std::string osd_message_;
-    double last_time_pos_ = 0.0;
-    double last_duration_ = 0.0;
-    double last_volume_ = 100.0;
-    bool last_pause_state_ = false;
 };
 
 }  // namespace
 
-bool run_switch_player(const PlaybackRequest& request, std::string& error) {
+bool run_switch_player(
+    const PlaybackRequest& request,
+    std::string& error,
+    bool* ended_naturally) {
     SwitchPlayer player(request);
-    return player.run(error);
+    return player.run(error, ended_naturally);
 }
 
 }  // namespace newpipe

@@ -5,26 +5,37 @@
         width="100%"
         height="100%"
         axis="column"
-        paddingTop="20"
-        paddingLeft="20"
-        paddingRight="20">
-        <brls:Label
-            id="comments/title"
+        paddingTop="24"
+        paddingLeft="32"
+        paddingRight="32"
+        paddingBottom="18"
+        backgroundColor="#0A0F1A">
+        <brls:Box
             width="auto"
             height="auto"
-            text="@i18n/comments/title"
-            fontSize="24"
-            textColor="#FFFFFF"
-            marginBottom="8" />
+            axis="row"
+            alignItems="center"
+            justifyContent="spaceBetween"
+            marginBottom="14"
+            paddingBottom="12"
+            lineBottom="1"
+            lineColor="#1C263B">
+            <brls:Label
+                id="comments/title"
+                width="auto"
+                height="auto"
+                text="@i18n/comments/title"
+                fontSize="28"
+                textColor="#F5F7FC" />
 
-        <brls:Label
-            id="comments/subtitle"
-            width="auto"
-            height="auto"
-            text="@i18n/comments/subtitle"
-            fontSize="16"
-            textColor="#B0B0B0"
-            marginBottom="10" />
+            <brls:Label
+                id="comments/subtitle"
+                width="auto"
+                height="auto"
+                text="@i18n/comments/subtitle"
+                fontSize="15"
+                textColor="#8A9BB8" />
+        </brls:Box>
 
         <brls:ScrollingFrame scrollingBehavior="centered"
             width="auto"

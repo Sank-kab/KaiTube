@@ -29,13 +29,26 @@ void CommentFeedActivity::buildList() {
     }
 
     this->listBox->clearViews();
+    brls::View* first_block = nullptr;
     for (const auto& item : this->items_) {
         auto* block = new brls::Box(brls::Axis::COLUMN);
-        block->setMarginBottom(18);
+        block->setFocusable(true);
+        block->setMarginBottom(14);
+        block->setPadding(16, 18, 16, 18);
+        block->setCornerRadius(12);
+        block->setHighlightCornerRadius(12);
+        block->setClipsToBounds(true);
+        block->setBackgroundColor(nvgRGB(20, 27, 41));
+        block->setBorderColor(nvgRGB(34, 46, 68));
+        block->setBorderThickness(1);
+        if (!first_block) {
+            first_block = block;
+        }
 
         auto* author = new brls::Label();
-        author->setFontSize(18);
-        author->setTextColor(nvgRGB(240, 240, 240));
+        author->setFontSize(17);
+        author->setTextColor(nvgRGB(245, 247, 252));
+        author->setMarginBottom(6);
         std::string author_text = item.author_name;
         if (item.is_verified) {
             author_text += " · " + newpipe::tr("comments/verified");
@@ -50,9 +63,9 @@ void CommentFeedActivity::buildList() {
         block->addView(author);
 
         auto* body = new brls::Label();
-        body->setFontSize(17);
-        body->setLineHeight(26);
-        body->setTextColor(nvgRGB(220, 220, 220));
+        body->setFontSize(16);
+        body->setLineHeight(1.45f);
+        body->setTextColor(nvgRGB(215, 224, 240));
         body->setText(item.body);
         block->addView(body);
 
@@ -68,12 +81,16 @@ void CommentFeedActivity::buildList() {
         }
         if (!meta_text.empty()) {
             auto* meta = new brls::Label();
-            meta->setFontSize(14);
-            meta->setTextColor(nvgRGB(170, 170, 170));
+            meta->setFontSize(13);
+            meta->setMarginTop(8);
+            meta->setTextColor(nvgRGB(133, 149, 176));
             meta->setText(meta_text);
             block->addView(meta);
         }
 
         this->listBox->addView(block);
+    }
+    if (first_block) {
+        brls::Application::giveFocus(first_block);
     }
 }

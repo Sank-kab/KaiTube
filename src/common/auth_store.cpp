@@ -22,9 +22,10 @@
 #include "newpipe/log.hpp"
 
 #ifdef __SWITCH__
+#include <mbedtls/version.h>
 #include <mbedtls/sha1.h>
 #else
-#include <openssl/sha.h>
+#include <openssl/evp.h>
 #endif
 
 namespace newpipe {
@@ -213,6 +214,13 @@ std::optional<std::string> parse_cookie_array(const json& cookies_node) {
             continue;
         }
 
+        if (node.contains("domain") && node.at("domain").is_string()) {
+            const std::string domain = node.at("domain").get<std::string>();
+            if (!domain.empty() && !is_google_cookie_domain(domain)) {
+                continue;
+            }
+        }
+
         const auto name_it = node.find("name");
         const auto value_it = node.find("value");
         if (name_it == node.end() || value_it == node.end()
@@ -262,6 +270,47 @@ std::optional<AuthSession> parse_auth_source(
             if (header) cookie_header = *header;
         }
         if (!root.is_discarded() && root.is_object()) {
+            const std::string mode = (root.contains("mode") && root.at("mode").is_string())
+                ? root.at("mode").get<std::string>()
+                : std::string{};
+            if (mode == "tv_oauth"
+                || (root.contains("refresh_token") && root.at("refresh_token").is_string()
+                    && !root.at("refresh_token").get<std::string>().empty())) {
+                AuthSession tv_session;
+                tv_session.mode = "tv_oauth";
+                if (root.contains("access_token") && root.at("access_token").is_string()) {
+                    tv_session.access_token = root.at("access_token").get<std::string>();
+                }
+                if (root.contains("refresh_token") && root.at("refresh_token").is_string()) {
+                    tv_session.refresh_token = root.at("refresh_token").get<std::string>();
+                }
+                if (root.contains("expires_at") && root.at("expires_at").is_number_integer()) {
+                    tv_session.expires_at = root.at("expires_at").get<int64_t>();
+                }
+                if (root.contains("client_id") && root.at("client_id").is_string()) {
+                    tv_session.client_id = root.at("client_id").get<std::string>();
+                }
+                if (root.contains("client_secret") && root.at("client_secret").is_string()) {
+                    tv_session.client_secret = root.at("client_secret").get<std::string>();
+                }
+                if (root.contains("account_label") && root.at("account_label").is_string()) {
+                    tv_session.account_label = root.at("account_label").get<std::string>();
+                }
+                if (root.contains("display_name") && root.at("display_name").is_string()) {
+                    tv_session.display_name = root.at("display_name").get<std::string>();
+                }
+                if (tv_session.display_name.empty()) {
+                    tv_session.display_name = tv_session.account_label;
+                }
+                tv_session.source_label = (root.contains("source_label") && root.at("source_label").is_string())
+                    ? root.at("source_label").get<std::string>()
+                    : source_label;
+                tv_session.source_path = source_path;
+                if (tv_session.is_tv_oauth()) {
+                    return tv_session;
+                }
+            }
+
             if (root.contains("cookie_header") && root.at("cookie_header").is_string()) {
                 cookie_header = root.at("cookie_header").get<std::string>();
             } else if (root.contains("cookie") && root.at("cookie").is_string()) {
@@ -317,6 +366,7 @@ std::optional<AuthSession> parse_auth_source(
     }
 
     AuthSession session;
+    session.mode = "cookie";
     session.cookie_header = cookie_header;
     session.sapisid = sapisid;
     session.source_label = source_label;
@@ -328,12 +378,26 @@ std::optional<AuthSession> parse_auth_source(
 std::string sha1_hex(const std::string& input) {
     std::array<unsigned char, 20> digest{};
 #ifdef __SWITCH__
-    mbedtls_sha1_ret(
+#if defined(MBEDTLS_VERSION_MAJOR) && MBEDTLS_VERSION_MAJOR >= 3
+    mbedtls_sha1(
         reinterpret_cast<const unsigned char*>(input.data()),
         input.size(),
         digest.data());
 #else
-    SHA1(reinterpret_cast<const unsigned char*>(input.data()), input.size(), digest.data());
+    mbedtls_sha1_ret(
+        reinterpret_cast<const unsigned char*>(input.data()),
+        input.size(),
+        digest.data());
+#endif
+#else
+    unsigned int digest_len = 0;
+    EVP_Digest(
+        reinterpret_cast<const unsigned char*>(input.data()),
+        input.size(),
+        digest.data(),
+        &digest_len,
+        EVP_sha1(),
+        nullptr);
 #endif
 
     std::ostringstream stream;
@@ -344,12 +408,57 @@ std::string sha1_hex(const std::string& input) {
     return stream.str();
 }
 
-std::string build_sapisid_hash(const std::string& sapisid, const std::string& origin) {
+std::string build_sapisid_hash_scheme(
+    const char* scheme,
+    const std::string& timestamp,
+    const std::string& cookie_value,
+    const std::string& origin) {
+    const std::string input = timestamp + " " + cookie_value + " " + origin;
+    return std::string(scheme) + " " + timestamp + "_" + sha1_hex(input);
+}
+
+[[maybe_unused]] std::string build_sapisid_hash(const std::string& sapisid, const std::string& origin) {
     const auto now = std::chrono::system_clock::now();
     const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
     const std::string timestamp = std::to_string(seconds);
-    const std::string input = timestamp + " " + sapisid + " " + origin;
-    return "SAPISIDHASH " + timestamp + "_" + sha1_hex(input);
+    return build_sapisid_hash_scheme("SAPISIDHASH", timestamp, sapisid, origin);
+}
+
+std::string build_youtube_authorization_header(
+    const AuthSession& session,
+    const std::string& origin) {
+    const auto now = std::chrono::system_clock::now();
+    const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
+    const std::string timestamp = std::to_string(seconds);
+
+    const auto cookies = parse_cookie_header(session.cookie_header);
+    std::vector<std::string> parts;
+
+    const auto sapisid_it = cookies.find("SAPISID");
+    if (sapisid_it != cookies.end() && !sapisid_it->second.empty()) {
+        parts.push_back(build_sapisid_hash_scheme("SAPISIDHASH", timestamp, sapisid_it->second, origin));
+    } else if (!session.sapisid.empty()) {
+        parts.push_back(build_sapisid_hash_scheme("SAPISIDHASH", timestamp, session.sapisid, origin));
+    }
+
+    const auto sapisid1p_it = cookies.find("__Secure-1PAPISID");
+    if (sapisid1p_it != cookies.end() && !sapisid1p_it->second.empty()) {
+        parts.push_back(build_sapisid_hash_scheme("SAPISID1PHASH", timestamp, sapisid1p_it->second, origin));
+    }
+
+    const auto sapisid3p_it = cookies.find("__Secure-3PAPISID");
+    if (sapisid3p_it != cookies.end() && !sapisid3p_it->second.empty()) {
+        parts.push_back(build_sapisid_hash_scheme("SAPISID3PHASH", timestamp, sapisid3p_it->second, origin));
+    }
+
+    std::string header;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) {
+            header += ' ';
+        }
+        header += parts[i];
+    }
+    return header;
 }
 
 }  // namespace
@@ -431,6 +540,81 @@ AuthSession AuthStore::session() const {
 bool AuthStore::has_session() const {
     std::lock_guard<std::mutex> lock(this->mutex_);
     return this->session_.authenticated();
+}
+
+bool AuthStore::is_tv_oauth() const {
+    std::lock_guard<std::mutex> lock(this->mutex_);
+    return this->session_.is_tv_oauth();
+}
+
+bool AuthStore::save_tv_oauth_session(
+    const TvOAuthTokens& tokens,
+    const TvOAuthClientConfig& client,
+    const std::string& account_label,
+    std::string* error_message) {
+    if ((tokens.access_token.empty() && tokens.refresh_token.empty()) || !client.valid()) {
+        if (error_message) {
+            *error_message = "Invalid TV OAuth session";
+        }
+        return false;
+    }
+
+    AuthSession next;
+    next.mode = "tv_oauth";
+    next.access_token = tokens.access_token;
+    next.refresh_token = tokens.refresh_token;
+    next.expires_at = tokens.expires_at;
+    next.client_id = client.client_id;
+    next.client_secret = client.client_secret;
+    next.account_label = account_label.empty() ? "YouTube TV" : account_label;
+    next.display_name = next.account_label;
+    next.source_label = "tv_oauth";
+    next.source_path = default_auth_session_path();
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        const auto previous = this->session_;
+        this->session_ = next;
+        if (!this->persist_session(error_message)) {
+            this->session_ = previous;
+            return false;
+        }
+        this->loaded_ = true;
+    }
+
+    log_line("auth: saved tv_oauth session");
+    if (error_message) {
+        error_message->clear();
+    }
+    return true;
+}
+
+bool AuthStore::update_tv_oauth_tokens(
+    const TvOAuthTokens& tokens,
+    std::string* error_message) {
+    std::lock_guard<std::mutex> lock(this->mutex_);
+    if (!this->session_.is_tv_oauth()) {
+        if (error_message) {
+            *error_message = "No active TV OAuth session";
+        }
+        return false;
+    }
+
+    const auto previous = this->session_;
+    if (!tokens.access_token.empty()) {
+        this->session_.access_token = tokens.access_token;
+    }
+    if (!tokens.refresh_token.empty()) {
+        this->session_.refresh_token = tokens.refresh_token;
+    }
+    if (tokens.expires_at > 0) {
+        this->session_.expires_at = tokens.expires_at;
+    }
+    if (!this->persist_session(error_message)) {
+        this->session_ = previous;
+        return false;
+    }
+    return true;
 }
 
 bool AuthStore::update_from_cookie_header(
@@ -541,7 +725,7 @@ std::vector<HttpHeader> AuthStore::build_youtube_headers(
         session_copy = this->session_;
     }
 
-    if (!session_copy.authenticated()) {
+    if (!session_copy.is_cookie()) {
         if (error_message) {
             *error_message = "Import YouTube cookies first";
         }
@@ -554,7 +738,7 @@ std::vector<HttpHeader> AuthStore::build_youtube_headers(
 
     return {
         {"Cookie", session_copy.cookie_header},
-        {"Authorization", build_sapisid_hash(session_copy.sapisid, origin)},
+        {"Authorization", build_youtube_authorization_header(session_copy, origin)},
         {"Origin", origin},
         {"X-Origin", origin},
         {"Referer", referer},
@@ -567,12 +751,28 @@ bool AuthStore::persist_session(std::string* error_message) {
     // Caller holds mutex_ throughout the write and commit.
     const AuthSession& session_copy = this->session_;
 
-    json root = {
-        {"cookie_header", session_copy.cookie_header},
-        {"source_label", session_copy.source_label},
-        {"source_path", session_copy.source_path},
-        {"display_name", session_copy.display_name},
-    };
+    json root;
+    if (session_copy.is_tv_oauth()) {
+        root = {
+            {"mode", "tv_oauth"},
+            {"access_token", session_copy.access_token},
+            {"refresh_token", session_copy.refresh_token},
+            {"expires_at", session_copy.expires_at},
+            {"client_id", session_copy.client_id},
+            {"client_secret", session_copy.client_secret},
+            {"account_label", session_copy.account_label},
+            {"source_label", session_copy.source_label},
+            {"display_name", session_copy.display_name},
+        };
+    } else {
+        root = {
+            {"mode", "cookie"},
+            {"cookie_header", session_copy.cookie_header},
+            {"source_label", session_copy.source_label},
+            {"source_path", session_copy.source_path},
+            {"display_name", session_copy.display_name},
+        };
+    }
 
     if (!write_text_file(default_auth_session_path(), root.dump(2))) {
         if (error_message) {

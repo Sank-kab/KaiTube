@@ -11,8 +11,13 @@ struct AppSettings {
     std::string language = "auto";
     std::string startup_tab = "home";
     std::string home_kiosk = "recommended";
-    PlaybackQualityMode playback_quality = PlaybackQualityMode::LOW_320;
+    PlaybackQualityMode playback_quality = PlaybackQualityMode::BEST;
+    double default_playback_speed = 1.0;
+    bool decoder_software_only = false;
     bool hide_short_videos = false;
+    bool sponsorblock_enabled = true;
+    bool autoplay_enabled = false;
+    bool debug_logging = false;
 };
 
 std::string default_settings_store_path();
@@ -31,7 +36,12 @@ public:
     bool update_playback_quality(
         PlaybackQualityMode playback_quality,
         std::string* error_message = nullptr);
+    bool update_default_playback_speed(double speed, std::string* error_message = nullptr);
+    bool update_decoder_software_only(bool software_only, std::string* error_message = nullptr);
     bool update_hide_short_videos(bool hide_short_videos, std::string* error_message = nullptr);
+    bool update_sponsorblock_enabled(bool enabled, std::string* error_message = nullptr);
+    bool update_autoplay_enabled(bool enabled, std::string* error_message = nullptr);
+    bool update_debug_logging(bool enabled, std::string* error_message = nullptr);
     bool reset(std::string* error_message = nullptr);
 
 private:

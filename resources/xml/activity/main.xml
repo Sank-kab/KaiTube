@@ -5,53 +5,115 @@
     <brls:Box
             axis="column"
             width="100%"
-            height="100%">
-        <brls:Box axis="row" width="auto" height="76" alignItems="center" justifyContent="spaceBetween" paddingLeft="30" paddingRight="32" backgroundColor="#080B12">
+            height="100%"
+            backgroundColor="#0A0F1A">
+        <brls:Box
+                axis="row"
+                width="auto"
+                height="68"
+                alignItems="center"
+                justifyContent="spaceBetween"
+                paddingLeft="28"
+                paddingRight="28"
+                backgroundColor="#070B13"
+                lineBottom="1"
+                lineColor="#1A2438">
             <brls:Box axis="row" width="auto" height="auto" alignItems="center">
-                <brls:Label text="▶" fontSize="30" textColor="#FF526B" marginRight="12" />
-                <brls:Label text="KaiTube" fontSize="32" textColor="#F5F7FC" />
-
+                <brls:Box
+                        width="auto"
+                        height="auto"
+                        cornerRadius="8"
+                        paddingLeft="10"
+                        paddingRight="9"
+                        paddingTop="3"
+                        paddingBottom="3"
+                        marginRight="12"
+                        backgroundColor="#FF526B">
+                    <brls:Label text="▶" fontSize="20" textColor="#FFFFFF" singleLine="true" />
+                </brls:Box>
+                <brls:Label text="KaiTube" fontSize="28" textColor="#F5F7FC" singleLine="true" />
             </brls:Box>
 
+            <brls:Box axis="row" width="auto" height="auto" alignItems="center">
+                <brls:Box
+                        id="main/account_pill"
+                        width="auto"
+                        height="auto"
+                        cornerRadius="12"
+                        clipsToBounds="true"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        paddingTop="5"
+                        paddingBottom="5"
+                        marginRight="10"
+                        backgroundColor="#141B29"
+                        borderColor="#222E44"
+                        borderThickness="1">
+                    <brls:Label id="main/account_label" text="" fontSize="13" textColor="#9AA8C2" singleLine="true" />
+                </brls:Box>
+                <brls:Box
+                        width="auto"
+                        height="auto"
+                        cornerRadius="12"
+                        paddingLeft="10"
+                        paddingRight="10"
+                        paddingTop="5"
+                        paddingBottom="5"
+                        backgroundColor="#141B29"
+                        borderColor="#222E44"
+                        borderThickness="1">
+                    <brls:Label id="main/version_label" text="v1.0.0" fontSize="13" textColor="#8A9BB8" singleLine="true" />
+                </brls:Box>
+            </brls:Box>
         </brls:Box>
         <AutoTabFrame
                 id="main/tabs"
                 grow="1"
-                tabBackgroundColor="@theme/color/newpipe_bg"
+                tabBackgroundColor="#080C15"
                 tabItemActiveTextColor="@theme/color/newpipe"
                 defaultTab="0"
-                sidebarWidth="210"
+                sidebarWidth="252"
                 sidebarPosition="left"
-                tabItemActiveBackgroundColor="#29334A"
-                backgroundColor="#090D16">
+                tabItemActiveBackgroundColor="#1B253A"
+                backgroundColor="#0A0F1A">
 
-            <Tab style="plain"
+            <Tab style="inline"
                     label="@i18n/app/home"
-                    fontSize="20">
+                    icon="@res/svg/home.svg"
+                    iconActivate="@res/svg/home_active.svg"
+                    fontSize="18">
                 <HomeTab/>
             </Tab>
 
-            <Tab style="plain"
+            <Tab style="inline"
                     label="@i18n/app/search"
-                    fontSize="20">
+                    icon="@res/svg/search.svg"
+                    iconActivate="@res/svg/search_active.svg"
+                    fontSize="18">
                 <SearchTab/>
             </Tab>
 
-            <Tab style="plain"
+            <Tab style="inline"
                     label="@i18n/app/subscriptions"
-                    fontSize="20">
+                    icon="@res/svg/subscriptions.svg"
+                    iconActivate="@res/svg/subscriptions_active.svg"
+                    fontSize="18">
                 <SubscriptionsTab/>
             </Tab>
 
-            <Tab style="plain"
+            <Tab style="inline"
                     label="@i18n/app/library"
-                    fontSize="20">
+                    icon="@res/svg/library.svg"
+                    iconActivate="@res/svg/library_active.svg"
+                    fontSize="18">
                 <LibraryTab/>
             </Tab>
 
-            <Tab style="plain"
+            <Tab style="inline"
                     label="@i18n/app/settings"
-                    fontSize="20">
+                    icon="@res/svg/settings.svg"
+                    iconActivate="@res/svg/settings_active.svg"
+                    fontSize="18">
                 <SettingsTab/>
             </Tab>
         </AutoTabFrame>

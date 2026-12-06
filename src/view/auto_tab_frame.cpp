@@ -95,7 +95,9 @@ AutoTabFrame::AutoTabFrame() {
     this->registerBoolXMLAttribute("disableNavigationDown", [this](bool value) { disableNavigationDown = value; });
 
     this->sidebar->setAxis(brls::Axis::COLUMN);
-    this->sidebar->setPadding(32, 10, 47, 10);
+    this->sidebar->setPadding(18, 12, 24, 12);
+    this->sidebar->setLineRight(1.0f);
+    this->sidebar->setLineColor(nvgRGB(26, 36, 56));
 
     // Create Refresh button
     this->refreshButton = new ButtonRefresh();
@@ -418,7 +420,7 @@ void AutoTabFrame::setHorizontalMode(bool value) {
         this->sidebar->setPadding(8, 20, 8, 20);
         this->sidebar->setAxis(brls::Axis::ROW);
     } else {
-        this->sidebar->setPadding(32, 10, 47, 10);
+        this->sidebar->setPadding(18, 12, 24, 12);
         this->sidebar->setAxis(brls::Axis::COLUMN);
     }
 
@@ -694,55 +696,64 @@ const std::string autoSidebarItemInlineXML = R"xml(
 <brls:Box
     wireframe="false"
     width="auto"
-    height="auto"
-    direction="rightToLeft"
+    height="52"
+    axis="row"
+    direction="leftToRight"
+    alignItems="center"
+    cornerRadius="12"
+    highlightCornerRadius="12"
+    hideHighlightBackground="true"
+    clipsToBounds="true"
+    paddingLeft="8"
+    paddingRight="10"
+    marginTop="4"
+    marginBottom="4"
     focusable="true" >
+
+    <brls:Rectangle
+        id="autoSidebar/item_accent"
+        width="4"
+        height="26"
+        cornerRadius="2"
+        visibility="invisible"
+        marginRight="10" />
 
     <brls:Box
         wireframe="false"
         grow="1.0"
+        shrink="1.0"
         width="auto"
         height="auto"
         alignItems="center"
-        justifyContent="flexEnd"
+        justifyContent="flexStart"
         axis="row"
-        marginLeft="@style/brls/sidebar/item_accent_margin_sides"
-        marginTop="@style/brls/sidebar/item_accent_margin_top_bottom"
-        marginBottom="@style/brls/sidebar/item_accent_margin_top_bottom"
-        marginRight="@style/brls/sidebar/item_accent_margin_sides"
+        clipsToBounds="true"
         id="autoSidebar/item_label_box">
 
-        <brls:Label
-            visibility="gone"
-            id="autoSidebar/subtitle_label"/>
+        <SVGImage
+            wireframe="false"
+            id="autoSidebar/item_icon"
+            shrink="0"
+            width="22"
+            height="22"
+            marginRight="10"/>
 
         <brls:Label
             wireframe="false"
             id="autoSidebar/item_label"
             width="auto"
             height="auto"
-            fontSize="22"
-            marginLeft="12"
+            grow="1.0"
+            shrink="1.0"
+            fontSize="18"
+            textColor="#A8B6CE"
             singleLine="true"/>
 
-        <SVGImage
-            wireframe="false"
-            id="autoSidebar/item_icon"
-            shrink="0"
-            width="34"
-            height="34"/>
+        <brls:Label
+            visibility="gone"
+            id="autoSidebar/subtitle_label"/>
 
     </brls:Box>
-
-    <brls:Rectangle
-        id="autoSidebar/item_accent"
-        width="@style/brls/sidebar/item_accent_rect_width"
-        height="auto"
-        visibility="invisible"
-        marginTop="@style/brls/sidebar/item_accent_margin_top_bottom"
-        marginBottom="@style/brls/sidebar/item_accent_margin_top_bottom"
-        marginLeft="@style/brls/sidebar/item_accent_margin_sides"
-        marginRight="@style/brls/sidebar/item_accent_margin_sides" />
 
 </brls:Box>
 )xml";
@@ -836,29 +847,34 @@ void AutoSidebarItem::setActive(bool active) {
 
     if (active) {
         this->activeEvent.fire(this);
-        if (this->tabStyle == AutoTabBarStyle::ACCENT || this->tabStyle == AutoTabBarStyle::INLINE )
+        if (this->tabStyle == AutoTabBarStyle::ACCENT) {
             this->accent->setVisibility(brls::Visibility::VISIBLE);
-        else if (this->tabStyle == AutoTabBarStyle::PLAIN) {
+        } else if (this->tabStyle == AutoTabBarStyle::INLINE) {
+            this->accent->setVisibility(brls::Visibility::VISIBLE);
+            this->setBackgroundColor(this->tabItemActiveBackgroundColor);
+        } else if (this->tabStyle == AutoTabBarStyle::PLAIN) {
             this->setBackgroundColor(this->tabItemActiveBackgroundColor);
         }
 
         this->label->setTextColor(this->tabItemActiveTextColor);
 
-        if (this->icon->getVisibility() == brls::Visibility::VISIBLE) {
-            if (!this->iconActivate.empty())
-                this->icon->setImageFromSVGFile(this->iconActivate);
-            else if (!this->iconDefault.empty())
-                this->icon->setImageFromSVGFile(this->iconDefault);
+        if (this->icon->getVisibility() == brls::Visibility::VISIBLE && !this->iconActivate.empty()) {
+            this->icon->setImageFromSVGFile(this->iconActivate);
         }
     } else {
-        if (this->tabStyle == AutoTabBarStyle::ACCENT || this->tabStyle == AutoTabBarStyle::INLINE)
+        if (this->tabStyle == AutoTabBarStyle::ACCENT) {
             this->accent->setVisibility(brls::Visibility::INVISIBLE);
-        else if (this->tabStyle == AutoTabBarStyle::PLAIN) {
+        } else if (this->tabStyle == AutoTabBarStyle::INLINE) {
+            this->accent->setVisibility(brls::Visibility::INVISIBLE);
+            this->setBackgroundColor(this->tabItemBackgroundColor);
+        } else if (this->tabStyle == AutoTabBarStyle::PLAIN) {
             this->setBackgroundColor(this->tabItemBackgroundColor);
         }
-        this->label->setTextColor(theme["brls/text"]);
+        this->label->setTextColor(
+            this->tabStyle == AutoTabBarStyle::INLINE ? nvgRGB(168, 182, 206) : theme["brls/text"]);
 
-        if (this->icon->getVisibility() == brls::Visibility::VISIBLE && !this->iconDefault.empty())
+        if (this->icon->getVisibility() == brls::Visibility::VISIBLE &&
+            !this->iconActivate.empty() && !this->iconDefault.empty())
             this->icon->setImageFromSVGFile(this->iconDefault);
     }
 
@@ -927,7 +943,8 @@ brls::View* AutoSidebarItem::getView(std::string id) {
 }
 
 void AutoSidebarItem::setFontSize(float size) {
-    if (this->icon->getVisibility() == brls::Visibility::VISIBLE) {
+    if (this->tabStyle != AutoTabBarStyle::INLINE &&
+        this->icon->getVisibility() == brls::Visibility::VISIBLE) {
         size -= 10;
         if (size < 8) size = 8;
     }

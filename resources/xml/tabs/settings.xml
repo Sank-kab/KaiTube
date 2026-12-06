@@ -1,6 +1,7 @@
 <brls:Box
     width="auto"
-    height="auto">
+    height="auto"
+    backgroundColor="#0A0F1A">
     <brls:ScrollingFrame scrollingBehavior="centered"
         width="auto"
         height="auto"
@@ -12,17 +13,29 @@
             height="auto"
             axis="column"
             alignItems="stretch"
-            paddingTop="@style/brls/sidebar/padding_top"
-            paddingRight="@style/brls/sidebar/padding_right"
-            paddingBottom="@style/brls/sidebar/padding_bottom"
-            paddingLeft="@style/brls/sidebar/padding_left">
-            <brls:Label text="@i18n/app/settings" fontSize="32" textColor="#F5F7FC" marginBottom="12" />
+            paddingTop="22"
+            paddingRight="36"
+            paddingBottom="36"
+            paddingLeft="36">
+            <brls:Label text="@i18n/app/settings" fontSize="34" textColor="#F5F7FC" marginBottom="16" />
+
+            <brls:Header title="@i18n/settings/sections/general" />
             <brls:SelectorCell id="settings/language"/>
-            <brls:SelectorCell id="settings/playback_quality"/>
             <brls:SelectorCell id="settings/startup_tab"/>
-            <brls:SelectorCell id="settings/home_kiosk"/>
             <brls:BooleanCell id="settings/hide_shorts"/>
+
+            <brls:Header title="@i18n/settings/sections/playback" marginTop="22" />
+            <brls:SelectorCell id="settings/playback_quality"/>
+            <brls:SelectorCell id="settings/playback_speed"/>
+            <brls:BooleanCell id="settings/sponsorblock"/>
+            <brls:BooleanCell id="settings/autoplay"/>
+
+            <brls:Header title="@i18n/settings/sections/account" marginTop="22" />
             <brls:DetailCell id="settings/session"/>
+
+            <brls:Header title="@i18n/settings/sections/advanced" marginTop="22" />
+            <brls:BooleanCell id="settings/debug_logging"/>
+            <brls:DetailCell id="settings/reset"/>
         </brls:Box>
     </brls:ScrollingFrame>
 </brls:Box>
