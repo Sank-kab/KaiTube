@@ -1,10 +1,10 @@
-# Binary audit: 1.0.0
+# Binary audit: 1.0.1
 
-- Filename: `KaiTube-1.0.0.nro`
-- SHA-256: `ff9728acb7a95ff6c993233ff8dfd96b479ae034c9f3ca4b80bac548ab6ff2fa`
+- Filename: `KaiTube-1.0.1.nro`
+- SHA-256: `cafcc0715125d1d7884dd36303d0a76136f1ce7defa03426dc2cca37456726a6`
 - Size: 45,817,702 bytes (2,121,212 bytes smaller than `KaiTube-beta0.0.2.nro` at 47,938,914 bytes)
 - `output/SHA256SUMS` & root `SHA256SUMS`: exact hash and filename match
-- NACP: `KaiTube` / `Sank-kab` / `1.0.0` with matching `resources/icon/icon.jpg`
+- NACP: `KaiTube` / `Sank-kab` / `1.0.1` with matching `resources/icon/icon.jpg`
 - Toolchain & SDK (`[ounce]` pacman repo, static linking `-DOUNCE_SHARED=OFF`):
   - `devkitA64 r30-1` (GCC 16.1.0)
   - `libounce 20261127-1`
@@ -23,6 +23,16 @@
 - Translations verified by `scripts/check-translations.py`: 7 languages (`en-US`, `it`, `fr`, `de`, `es`, `pt`, `ko`), 212 menu keys + 143 extra messages each (all 135 `ui()` and 142 `tr()` keys checked in C++)
 
 Static inspection is not an independent console hardware test or an exhaustive security/legal certification. Findings apply only to the SHA-256 hash above. Preserve applicable source and license obligations when distributing.
+
+---
+
+# Historical binary audit: 1.0.0
+
+- Filename: `KaiTube-1.0.0.nro`
+- SHA-256: `ff9728acb7a95ff6c993233ff8dfd96b479ae034c9f3ca4b80bac548ab6ff2fa`
+- Size: 45,817,702 bytes
+- Release commit: `241fd8eac267aa1a22145a03bb3bb0833c69230b`
+- NACP: `KaiTube` / `Sank-kab` / `1.0.0` with matching `resources/icon/icon.jpg`
 
 ---
 

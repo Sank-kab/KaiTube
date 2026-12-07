@@ -13,6 +13,7 @@
 #include "newpipe/settings_store.hpp"
 #include "newpipe/ui_text.hpp"
 #include "newpipe/youtube_catalog_service.hpp"
+#include "newpipe/youtube_resolver.hpp"
 
 namespace {
 
@@ -200,14 +201,16 @@ SettingsTab::SettingsTab() {
         },
         0,
         [this](int selection) {
+            const auto mode = playback_quality_from_selection(selection);
             std::string error;
-            if (!newpipe::SettingsStore::instance().update_playback_quality(
-                    playback_quality_from_selection(selection), &error)) {
+            if (!newpipe::SettingsStore::instance().update_playback_quality(mode, &error)) {
                 brls::Application::notify(
                     error.empty() ? newpipe::tr("settings/playback_quality/save_failed") : error);
                 this->syncFromStore();
                 return;
             }
+            newpipe::logf("settings: playback_quality=%d", static_cast<int>(mode));
+            newpipe::YouTubeResolver::invalidate_cache();
             brls::Application::notify(newpipe::tr("settings/playback_quality/saved"));
         });
 
@@ -367,6 +370,7 @@ void SettingsTab::resetToDefaults() {
     brls::Logger::setLogLevel(
         settings.debug_logging ? brls::LogLevel::LOG_DEBUG : brls::LogLevel::LOG_INFO);
     newpipe::YouTubeCatalogService::invalidate_all_caches();
+    newpipe::YouTubeResolver::invalidate_cache();
     newpipe::invalidate_ui_caches();
     brls::Application::notify(newpipe::tr("settings/reset_done"));
     newpipe::ui_reload = true;

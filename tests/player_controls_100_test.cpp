@@ -350,6 +350,66 @@ static void check_sponsorblock_and_natural_eof(const char* file) {
     SDL_Quit();
 }
 
+static void check_dynamic_available_heights(const char* file) {
+    auto run_step = [&](const std::vector<int>& avail, const char* quality_label,
+                        const std::vector<SDL_Keycode>& keys, int expected_height) {
+        assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) == 0);
+        auto* w = SDL_CreateWindow("wave8-dyn-qual", 0, 0, 640, 360, 0);
+        assert(w);
+
+        newpipe::NativePlaybackState state;
+        newpipe::NativeMediaInput input;
+        input.url = file;
+        input.state = &state;
+        input.quality = quality_label;
+        input.available_heights = avail;
+
+        std::atomic_bool finished{false};
+        std::thread events([&] {
+            auto press = [](SDL_Keycode k) {
+                SDL_Event e{};
+                e.type = SDL_KEYDOWN;
+                e.key.keysym.sym = k;
+                SDL_PushEvent(&e);
+                std::this_thread::sleep_for(milliseconds(100));
+            };
+            std::this_thread::sleep_for(milliseconds(250));
+            press(SDLK_x);
+            for (SDL_Keycode k : keys) {
+                press(k);
+            }
+            press(SDLK_SPACE);
+            for (int i = 0; i < 15 && !finished; ++i) {
+                std::this_thread::sleep_for(milliseconds(100));
+            }
+            if (!finished) {
+                SDL_Event q{};
+                q.type = SDL_QUIT;
+                SDL_PushEvent(&q);
+            }
+        });
+
+        std::string error;
+        bool ok = newpipe::run_native_media(w, input, error);
+        finished = true;
+        events.join();
+        assert(ok && error.empty());
+        assert(state.requested_height == expected_height && state.restart_at >= 0);
+        SDL_DestroyWindow(w);
+        SDL_Quit();
+    };
+
+    // 1080p-max video ({Auto, 360p, 720p, 1080p}):
+    // RIGHT from 1080p wraps directly to Auto (0), NEVER offering 1440p or 2160p!
+    run_step({360, 720, 1080}, "1080p H.264 HLS", {SDLK_RIGHT}, 0);
+    // RIGHT x2 from 1080p wraps 1080p -> Auto -> 360p!
+    run_step({360, 720, 1080}, "1080p H.264 HLS", {SDLK_RIGHT, SDLK_RIGHT}, 360);
+    // LEFT from 1080p steps down to 720p!
+    run_step({360, 720, 1080}, "1080p H.264 HLS", {SDLK_LEFT}, 720);
+    // Single-quality video ({Auto, 360p}): RIGHT wraps cleanly to Auto (0) with zero OOB!
+    run_step({360}, "360p", {SDLK_RIGHT}, 0);
+}
+
 static void check_switch_touch_or_assignment() {
     // Regression check: Switch controller polling in native_player.cpp must use `|=`
     // so SDL touch events on toggle/back/options/timeline are never overwritten.
@@ -362,6 +422,8 @@ static void check_switch_touch_or_assignment() {
     assert(src.find("timeline |= ((down & HidNpadButton_Y) != 0);") != std::string::npos);
     assert(src.find("exit_now |= ((down & HidNpadButton_Plus) != 0);") != std::string::npos);
     assert(src.find("notice_until_") != std::string::npos);
+    // Wave 8: Auto label caps displayed height at video's max available height.
+    assert(src.find("effective = std::min(effective, qualities_.back());") != std::string::npos);
 }
 
 int main(int argc, char** argv) {
@@ -370,8 +432,9 @@ int main(int argc, char** argv) {
     check_volume_down_and_notice_expiry(argv[1]);
     check_touch_controls(argv[1]);
     check_vertical_settings_drawer_keyboard(argv[1]);
+    check_dynamic_available_heights(argv[1]);
     check_live_seek_guard(argv[2]);
     check_sponsorblock_and_natural_eof(argv[1]);
-    std::cout << "KaiTube 1.0.0 player controls (vertical settings drawer, touch, live speed, volume down, live guard, SponsorBlock, natural EOF) passed\n";
+    std::cout << "KaiTube 1.0.1 player controls (vertical settings drawer, dynamic qualities, touch, live speed, volume down, live guard, SponsorBlock, natural EOF) passed\n";
     return 0;
 }

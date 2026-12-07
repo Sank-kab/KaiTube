@@ -34,6 +34,7 @@ struct NativeMediaInput {
   std::function<bool(double, double)> prepare_seek;
   std::vector<CaptionTrack> captions;
   std::vector<SponsorSegment> sponsor_segments;
+  std::vector<int> available_heights;
   std::function<bool(std::vector<SponsorSegment> &)> poll_sponsor_segments;
   NativePlaybackState *state = nullptr;
 };

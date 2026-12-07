@@ -62,7 +62,7 @@
                         backgroundColor="#141B29"
                         borderColor="#222E44"
                         borderThickness="1">
-                    <brls:Label id="main/version_label" text="v1.0.0" fontSize="13" textColor="#8A9BB8" singleLine="true" />
+                    <brls:Label id="main/version_label" text="v1.0.1" fontSize="13" textColor="#8A9BB8" singleLine="true" />
                 </brls:Box>
             </brls:Box>
         </brls:Box>

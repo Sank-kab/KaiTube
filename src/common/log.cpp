@@ -85,7 +85,7 @@ void init_log() {
         return;
     }
 
-    std::fprintf(g_log_file, "=== KaiTube 1.0.0 log start ===\n");
+    std::fprintf(g_log_file, "=== KaiTube 1.0.1 log start ===\n");
     std::fflush(g_log_file);
     g_unflushed_lines = 0;
 }
@@ -96,7 +96,7 @@ void shutdown_log() {
         return;
     }
 
-    std::fprintf(g_log_file, "=== KaiTube 1.0.0 log end ===\n");
+    std::fprintf(g_log_file, "=== KaiTube 1.0.1 log end ===\n");
     std::fflush(g_log_file);
     std::fclose(g_log_file);
     g_log_file = nullptr;

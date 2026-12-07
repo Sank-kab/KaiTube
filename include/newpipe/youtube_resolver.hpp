@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "newpipe/http_client.hpp"
 #include "newpipe/throttling_decrypter.hpp"
@@ -40,7 +41,11 @@ struct ResolvedPlayback {
     std::string fallback_http_header_fields;
     std::string fallback_quality_label;
     std::string fallback_external_audio_url;
+    std::string user_agent;
+    std::string fallback_user_agent;
     std::string video_codec;
+    int selected_height = 0;
+    std::vector<int> available_heights;
     bool use_ump = false;
     bool is_live = false;
 };
@@ -58,6 +63,7 @@ public:
 
     static bool is_youtube_url(const std::string& url);
     static std::optional<std::string> extract_video_id(const std::string& url);
+    static void invalidate_cache();
 
     ThrottlingDecrypter& throttle_decrypter() { return throttle_decrypter_; }
     void set_quality_override(std::optional<PlaybackQualityMode> mode) { quality_override_ = mode; }

@@ -10,6 +10,10 @@
 #include "nlohmann/json.hpp"
 #include "newpipe/log.hpp"
 
+#ifdef __SWITCH__
+#include <sys/stat.h>
+#endif
+
 namespace newpipe {
 namespace {
 
@@ -34,6 +38,9 @@ bool read_text_file(const std::string& path, std::string& out) {
 }
 
 bool write_text_file(const std::string& path, const std::string& contents) {
+#ifdef __SWITCH__
+    mkdir("sdmc:/switch", 0777);
+#endif
     const std::string temporary = path + ".tmp";
     const std::string backup = path + ".bak";
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
@@ -245,9 +252,12 @@ bool SettingsStore::load(std::string* error_message) {
 }
 
 bool SettingsStore::reload(std::string* error_message) {
-    std::lock_guard<std::mutex> lock(this->mutex_);
-    this->loaded_ = false;
-    this->settings_ = AppSettings{};
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->loaded_ = false;
+        this->settings_ = AppSettings{};
+    }
+    settings_quality_epoch.fetch_add(1, std::memory_order_release);
     if (error_message) {
         error_message->clear();
     }
@@ -307,12 +317,17 @@ bool SettingsStore::update_playback_quality(
         return false;
     }
 
+    const PlaybackQualityMode sanitized =
+        sanitize_playback_quality(static_cast<int>(playback_quality));
     {
         std::lock_guard<std::mutex> lock(this->mutex_);
-        this->settings_.playback_quality = sanitize_playback_quality(static_cast<int>(playback_quality));
+        this->settings_.playback_quality = sanitized;
     }
 
-    return this->persist(error_message);
+    const bool ok = this->persist(error_message);
+    settings_quality_epoch.fetch_add(1, std::memory_order_release);
+    logf("settings: update playback_quality=%d ok=%d", static_cast<int>(sanitized), ok ? 1 : 0);
+    return ok;
 }
 
 bool SettingsStore::update_default_playback_speed(double speed, std::string* error_message) {
@@ -404,6 +419,7 @@ bool SettingsStore::reset(std::string* error_message) {
         this->settings_ = AppSettings{};
     }
     set_debug_logging(false);
+    settings_quality_epoch.fetch_add(1, std::memory_order_release);
 
     return this->persist(error_message);
 }

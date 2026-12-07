@@ -36,6 +36,11 @@ ${CXX:-g++} -std=c++17 -O1 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party -I
     src/switch/audio_sink.cpp src/common/log.cpp src/common/captions.cpp src/common/http_client.cpp \
     src/common/settings_store.cpp \
     $flags -pthread -o build/host/audio_speed_test
+${CXX:-g++} -std=c++17 -O1 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party -Ivendor/borealis/library/include \
+    tests/wave7_uhd_buffering_test.cpp src/switch/native_player.cpp src/switch/native_text.cpp \
+    src/switch/audio_sink.cpp src/common/log.cpp src/common/captions.cpp src/common/http_client.cpp \
+    src/common/settings_store.cpp \
+    $flags -pthread -o build/host/wave7_uhd_buffering_test
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 timeout 12 build/host/native_player_test "$fixture/muxed.mp4" 1 0
 timeout 12 build/host/native_player_test "$fixture/muxed.mp4" 1.5 1
@@ -45,3 +50,4 @@ timeout 30 build/host/player_controls_100_test "$fixture/muxed.mp4" "$fixture/li
 timeout 12 build/host/loading_cancel_test
 timeout 12 build/host/resume_prepare_test "$fixture/muxed.mp4"
 timeout 20 build/host/audio_speed_test
+timeout 35 build/host/wave7_uhd_buffering_test "$fixture/muxed.mp4"

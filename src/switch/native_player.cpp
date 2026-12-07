@@ -132,6 +132,7 @@ public:
 struct HwDecoderOwner {
   VideoDecoder decoder{};
   std::mutex mutex;
+  std::atomic<int> held_frames{0};
   bool open = false;
   ~HwDecoderOwner() {
     if (open) {
@@ -148,8 +149,11 @@ struct HwFrameRef {
   AVRational sar{1, 1};
   ~HwFrameRef() {
     if (owner && owner->open) {
-      std::lock_guard<std::mutex> lock(owner->mutex);
-      videoDecoderReleaseFrame(&owner->decoder, &raw);
+      {
+        std::lock_guard<std::mutex> lock(owner->mutex);
+        videoDecoderReleaseFrame(&owner->decoder, &raw);
+      }
+      owner->held_frames.fetch_sub(1);
     }
   }
 };
@@ -214,10 +218,15 @@ struct Input {
         (source.url.find(".m3u8") != std::string::npos ||
          source.url.find(".mpd") != std::string::npos ||
          source.url.find("/manifest/") != std::string::npos);
+    const bool is_uhd =
+        source.quality.find("2160") != std::string::npos ||
+        source.quality.find("4K") != std::string::npos ||
+        source.quality.find("1440") != std::string::npos;
     format->interrupt_callback = {interrupt, this};
-    format->probesize = is_manifest ? (512 * 1024) : (256 * 1024);
+    format->probesize =
+        is_uhd ? (1024 * 1024) : is_manifest ? (512 * 1024) : (256 * 1024);
     format->max_analyze_duration =
-        is_manifest ? (1 * AV_TIME_BASE) : 800000;
+        is_uhd ? 1500000 : is_manifest ? (1 * AV_TIME_BASE) : 800000;
     if (source.read) {
       auto *memory = static_cast<uint8_t *>(av_malloc(65536));
       if (!memory) {
@@ -239,10 +248,11 @@ struct Input {
     }
     AVDictionary *options = nullptr;
     av_dict_set(&options, "tls_verify", "1", 0);
-    av_dict_set(&options, "probesize", is_manifest ? "524288" : "262144", 0);
+    av_dict_set(&options, "probesize",
+                is_uhd ? "1048576" : is_manifest ? "524288" : "262144", 0);
     av_dict_set(&options, "analyzeduration",
-                is_manifest ? "1000000" : "800000", 0);
-    if (!is_manifest) {
+                is_uhd ? "1500000" : is_manifest ? "1000000" : "800000", 0);
+    if (!is_manifest && !is_uhd) {
       av_dict_set(&options, "fpsprobesize", "0", 0);
     }
     if (source.read) {
@@ -257,7 +267,7 @@ struct Input {
 #ifdef __SWITCH__
     av_dict_set(&options, "ca_file", "romfs:/certs/cacert.pem", 0);
 #endif
-    av_dict_set(&options, "rw_timeout", "8000000", 0);
+    av_dict_set(&options, "rw_timeout", is_uhd ? "12000000" : "8000000", 0);
     if (!source.user_agent.empty())
       av_dict_set(&options, "user_agent", source.user_agent.c_str(), 0);
     if (!source.referer.empty())
@@ -615,14 +625,17 @@ class Player {
   std::condition_variable caption_job_cv_;
   bool caption_stop_ = false;
   int caption_pending_ = -2, caption_pending_generation_ = 0;
-  // 0 = Auto (1080p handheld / 4K docked), ascending 360p -> 4K so Right raises quality
-  inline static constexpr int qualities_[6] = {0, 360, 720, 1080, 1440, 2160};
+  // 0 = Auto (capped to video's max available height), followed by ascending
+  // available heights for the active video (fallback: 360..2160).
+  std::vector<int> qualities_{0, 360, 720, 1080, 1440, 2160};
   inline static constexpr double speeds_[7] = {0.5, 0.75, 1, 1.25,
                                                1.5, 1.75, 2};
   static constexpr int kMenuRows = 4;
   std::string notice_;
   uint64_t frames_ = 0, dropped_ = 0;
   bool first_audio_ = false, audio_tail_ = false;
+  bool rebuffering_ = false;
+  Wall::time_point rebuffer_start_{}, loop_started_{};
   bool scrubbing_ = false, dragging_seek_ = false;
   double seek_preview_ = 0, pending_seek_ = -1;
   bool seeking_ = false, seek_frame_pending_ = false, controls_hidden_ = false;
@@ -761,9 +774,13 @@ class Player {
     const bool hw_codec = video_->codec_id == AV_CODEC_ID_H264 ||
                           video_->codec_id == AV_CODEC_ID_VP9 ||
                           video_->codec_id == AV_CODEC_ID_AV1;
-    // Always attempt Switch 2 hardware decoding by default, silently falling
-    // back to 4-thread software decode if HW fails to init or yields 0 frames.
-    if (hw_codec &&
+    const bool is_10bit = video_->pix_fmt == AV_PIX_FMT_YUV420P10LE ||
+                          video_->pix_fmt == AV_PIX_FMT_YUV420P10BE ||
+                          video_->pix_fmt == AV_PIX_FMT_P010LE ||
+                          video_->pix_fmt == AV_PIX_FMT_P010BE;
+    // Always attempt Switch 2 hardware decoding by default for 8-bit H.264/VP9/AV1,
+    // silently falling back to 4-thread software decode if 10-bit or HW fails/stalls.
+    if (hw_codec && !is_10bit &&
         (video_->height >= 360 || video_->codec_id == AV_CODEC_ID_AV1)) {
       if (hardware_video(replay_packets)) {
         video_done_ = true;
@@ -775,6 +792,9 @@ class Player {
         pictures_.close();
         return;
       }
+    } else if (is_10bit) {
+      logf("player3: 10-bit stream (pix_fmt=%d), using software decoder",
+           static_cast<int>(video_->pix_fmt));
     }
 #endif
     decoder_mode_ = 1;
@@ -883,7 +903,9 @@ class Player {
     cfg.frame_rate = static_cast<u32>(
         std::clamp(std::ceil(fps > 0 ? fps : 30.0), 1.0,
                    static_cast<double>(max_fps)));
-    cfg.image_count = (cfg.height > 1080) ? 4 : 6;
+    // Always request 6 output images (even at 1440p/4K) and cap zero-copy held
+    // surfaces to image_count - 2 so >=2 surfaces always remain free in HW.
+    cfg.image_count = 6;
     if (filter) {
       cfg.codec_config = filter->par_out->extradata;
       cfg.codec_config_size = filter->par_out->extradata_size;
@@ -893,7 +915,13 @@ class Player {
          static_cast<int>(cfg.codec), static_cast<int>(cfg.tiling), cfg.width,
          cfg.height, cfg.frame_rate, cfg.image_count);
     Result rc = videoDecoderCreate(&owner->decoder, &cfg);
-    logf("player3: VideoDecoder create end rc=0x%08x", rc);
+    if (R_FAILED(rc) && cfg.image_count > 4) {
+      logf("player3: VideoDecoder create imgs=%u failed rc=0x%08x, retrying with imgs=4",
+           cfg.image_count, rc);
+      cfg.image_count = 4;
+      rc = videoDecoderCreate(&owner->decoder, &cfg);
+    }
+    logf("player3: VideoDecoder create end rc=0x%08x imgs=%u", rc, cfg.image_count);
     if (R_FAILED(rc)) {
       av_bsf_free(&filter);
       log_line("player3: hardware unavailable, using software");
@@ -901,9 +929,13 @@ class Player {
     }
     owner->open = true;
     decoder_mode_ = 2;
+    const int max_zero_copy_held =
+        std::max(1, static_cast<int>(cfg.image_count) - 2);
     bool eos = false;
     size_t count = 0;
     size_t submitted = 0;
+    bool have_first_submit = false;
+    Wall::time_point first_submit_at{};
     std::vector<Packet> hw_probe_packets;
     bool hw_error_before_first = false;
     std::string hw_error_msg;
@@ -940,7 +972,8 @@ class Player {
           hw_probe_packets.shrink_to_fit();
         }
         if (raw.tiling == ViddecTilingMode_PitchLinear && raw.planes[0] &&
-            raw.planes[1]) {
+            raw.planes[1] && owner->held_frames.load() < max_zero_copy_held) {
+          owner->held_frames.fetch_add(1);
           auto ref = std::make_shared<HwFrameRef>();
           ref->owner = owner;
           ref->raw = raw;
@@ -990,6 +1023,11 @@ class Player {
       int64_t ns = av_rescale_q(
           timestamp, media_.format->streams[media_.video]->time_base,
           AVRational{1, 1000000000});
+      if (!have_first_submit) {
+        have_first_submit = true;
+        first_submit_at = Wall::now();
+      }
+      const auto submit_wait_start = Wall::now();
       while (!stop_) {
         if (!drain())
           return false;
@@ -1002,13 +1040,29 @@ class Player {
           ++submitted;
           if (!drain())
             return false;
-          if (count == 0 && submitted >= 32) {
-            return on_hw_error("Hardware decoder produced no frames after 32 packets");
+          if (count == 0 &&
+              (submitted >= 32 ||
+               std::chrono::duration_cast<std::chrono::milliseconds>(
+                   Wall::now() - first_submit_at)
+                       .count() > 2500)) {
+            return on_hw_error(
+                "Hardware decoder produced no frames after startup probe");
           }
           return true;
         }
         if (r != KERNELRESULT(TimedOut) && r != VIDDEC_RESULT_SUBMIT_BUSY)
           return on_hw_error("Hardware submit: " + std::to_string(r));
+        const auto waited_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                Wall::now() - submit_wait_start)
+                .count();
+        if (count == 0 && waited_ms > 1500) {
+          return on_hw_error("Hardware submit timed out before first frame");
+        }
+        if (count > 0 && waited_ms > 4000 && owner->held_frames.load() == 0 &&
+            pictures_.size() == 0) {
+          return fail("Hardware decoder stalled mid-stream");
+        }
         SDL_Delay(1);
       }
       return false;
@@ -1192,7 +1246,7 @@ class Player {
   double media_clock() {
     if (!started_)
       return state_.start;
-    if (paused_)
+    if (paused_ || rebuffering_)
       return position_;
     if (has_audio_) {
       const uint64_t played = sink_.played();
@@ -1334,25 +1388,78 @@ class Player {
     return 2160;
 #endif
   }
+  static std::vector<int> build_available_qualities(
+      const std::vector<int> &raw_heights, const std::string &current_quality) {
+    auto is_standard = [](int h) {
+      return h == 360 || h == 720 || h == 1080 || h == 1440 || h == 2160;
+    };
+    std::vector<int> discrete;
+    for (int h : raw_heights) {
+      if (is_standard(h) &&
+          std::find(discrete.begin(), discrete.end(), h) == discrete.end()) {
+        discrete.push_back(h);
+      }
+    }
+    if (discrete.empty()) {
+      return {0, 360, 720, 1080, 1440, 2160};
+    }
+    // Ensure the currently playing height (if standard) is always selectable.
+    int active_h = 0;
+    if (current_quality.find("2160") != std::string::npos ||
+        current_quality.find("4K") != std::string::npos)
+      active_h = 2160;
+    else if (current_quality.find("1440") != std::string::npos)
+      active_h = 1440;
+    else if (current_quality.find("1080") != std::string::npos)
+      active_h = 1080;
+    else if (current_quality.find("720") != std::string::npos)
+      active_h = 720;
+    else if (current_quality.find("360") != std::string::npos)
+      active_h = 360;
+    if (is_standard(active_h) &&
+        std::find(discrete.begin(), discrete.end(), active_h) == discrete.end()) {
+      discrete.push_back(active_h);
+    }
+    std::sort(discrete.begin(), discrete.end());
+    std::vector<int> out;
+    out.reserve(discrete.size() + 1);
+    out.push_back(0);
+    out.insert(out.end(), discrete.begin(), discrete.end());
+    return out;
+  }
   int current_quality_index() const {
-    if (source_.quality.find("360") != std::string::npos)
-      return 1;
-    if (source_.quality.find("720") != std::string::npos)
-      return 2;
-    if (source_.quality.find("1080") != std::string::npos)
-      return 3;
-    if (source_.quality.find("1440") != std::string::npos)
-      return 4;
+    int active_h = 0;
     if (source_.quality.find("2160") != std::string::npos ||
         source_.quality.find("4K") != std::string::npos)
-      return 5;
+      active_h = 2160;
+    else if (source_.quality.find("1440") != std::string::npos)
+      active_h = 1440;
+    else if (source_.quality.find("1080") != std::string::npos)
+      active_h = 1080;
+    else if (source_.quality.find("720") != std::string::npos)
+      active_h = 720;
+    else if (source_.quality.find("360") != std::string::npos)
+      active_h = 360;
+    if (active_h > 0) {
+      for (size_t i = 1; i < qualities_.size(); ++i) {
+        if (qualities_[i] == active_h)
+          return static_cast<int>(i);
+      }
+    }
     return 0;
   }
   std::string quality_option_label(int index) const {
-    if (index <= 0) {
-      return auto_target_height() >= 2160 ? "Auto (4K)" : "Auto (1080p)";
+    if (index <= 0 || qualities_.empty()) {
+      int effective = auto_target_height();
+      if (qualities_.size() > 1) {
+        effective = std::min(effective, qualities_.back());
+      }
+      return effective >= 2160 ? "Auto (4K)"
+                               : ("Auto (" + std::to_string(effective) + "p)");
     }
-    const int h = qualities_[std::clamp(index, 0, 5)];
+    const int clamped =
+        std::clamp(index, 0, static_cast<int>(qualities_.size()) - 1);
+    const int h = qualities_[static_cast<size_t>(clamped)];
     return h >= 2160 ? "4K 2160p" : std::to_string(h) + "p";
   }
   bool menu_needs_restart() const {
@@ -1373,7 +1480,10 @@ class Player {
       return;
     const int step = direction > 0 ? 1 : -1;
     if (menu_row_ == 0) {
-      quality_choice_ = (quality_choice_ + step + 6) % 6;
+      const int n = static_cast<int>(qualities_.size());
+      if (n > 0) {
+        quality_choice_ = (quality_choice_ + step + n) % n;
+      }
     } else if (menu_row_ == 1) {
       const int next = std::clamp(speed_choice_ + step, 0, 6);
       if (next != speed_choice_) {
@@ -1393,8 +1503,10 @@ class Player {
   void apply_menu_and_close() {
     const bool quality_changed = quality_choice_ != initial_quality_choice_;
     menu_ = false;
-    if (quality_changed) {
-      restart(position_, qualities_[quality_choice_]);
+    if (quality_changed && !qualities_.empty()) {
+      const int clamped =
+          std::clamp(quality_choice_, 0, static_cast<int>(qualities_.size()) - 1);
+      restart(position_, qualities_[static_cast<size_t>(clamped)]);
     }
   }
   void cancel_menu() {
@@ -1628,15 +1740,22 @@ class Player {
     }
     if (toggle && started_) {
       paused_ = !paused_;
-      if (has_audio_)
-        sink_.pause(paused_);
-      if (paused_) {controls_hidden_=false;pause_start_ = Wall::now();}
-      else {
+      if (paused_) {
+        rebuffering_ = false;
+        if (has_audio_)
+          sink_.pause(true);
+        controls_hidden_ = false;
+        pause_start_ = Wall::now();
+      } else {
         auto paused_time = Wall::now() - pause_start_;
-        controls_hidden_=true;hud_until_=Wall::time_point{};
+        controls_hidden_ = true;
+        hud_until_ = Wall::time_point{};
         wall_base_ += paused_time;
         if (audio_tail_)
           tail_wall_ += paused_time;
+        last_frame_at_ = Wall::now();
+        if (has_audio_ && !rebuffering_)
+          sink_.pause(false);
       }
     }
     if ((toggle && paused_) || horizontal || vertical)
@@ -2241,7 +2360,7 @@ class Player {
     if(seeking_) {
       SDL_Rect busy{w/2-24,h/2-3,48,6};SDL_SetRenderDrawColor(renderer_,255,80,100,220);SDL_RenderFillRect(renderer_,&busy);
     }
-    if(started_ && !paused_ && !video_done_ && Wall::now()-last_frame_at_>std::chrono::seconds(2))
+    if(started_ && !paused_ && (rebuffering_ || (!video_done_ && Wall::now()-last_frame_at_>std::chrono::seconds(2))))
       text_->draw(newpipe::ui("Buffering in corso..."),32,50,24,{255,255,255,255},w-64);
     overlay(w, h);
     SDL_RenderPresent(renderer_);
@@ -2262,7 +2381,9 @@ public:
         active_clock_rate_(state_.speed),
         sponsorblock_enabled_(
             SettingsStore::instance().settings().sponsorblock_enabled),
-        skipped_segments_(input.sponsor_segments.size(), false) {
+        skipped_segments_(input.sponsor_segments.size(), false),
+        qualities_(build_available_qualities(input.available_heights,
+                                             input.quality)) {
     state_.software_only = false;
 #ifdef __SWITCH__
     last_op_mode_ = appletGetOperationMode();
@@ -2474,7 +2595,10 @@ public:
     audio_flushed_ = false;
     first_audio_ = false;
     audio_tail_ = false;
+    rebuffering_ = false;
     started_ = false;
+    last_frame_at_ = Wall::now();
+    loop_started_ = Wall::now();
     state_.start = target;
     position_ = target;
     state_.last_position = target;
@@ -2758,6 +2882,8 @@ public:
     } else
       audio_done_ = true;
     start_workers();
+    loop_started_ = Wall::now();
+    last_frame_at_ = loop_started_;
     if (state_.caption_index >= static_cast<int>(source_.captions.size()))
       state_.caption_index = -1;
     caption(state_.caption_index);
@@ -2832,7 +2958,9 @@ public:
       if (!started_ && pictures_.size() > 0 &&
           (!has_audio_ || sink_.queued() >= 2048 || audio_done_)) {
         started_ = true;
+        rebuffering_ = false;
         wall_base_ = Wall::now();
+        last_frame_at_ = wall_base_;
         if (paused_)
           pause_start_ = wall_base_;
         if (has_audio_)
@@ -2844,7 +2972,52 @@ public:
         }
         log_line("player3: playback clock started");
       }
+      if (!has_displayed_ && !paused_ && !seeking_ &&
+          Wall::now() - loop_started_ > std::chrono::seconds(12)) {
+        logf("player3: initial buffering timeout decoder=%s decoded=%llu vpkts=%zu pics=%zu audio_q=%llu",
+             decoder_mode_ == 2 ? "HW" : "SW",
+             (unsigned long long)decoded_frames_.load(),
+             video_packets_.size(), pictures_.size(),
+             (unsigned long long)sink_.queued());
+        return fail("Initial video buffering timed out");
+      }
       if (started_) {
+        if (!paused_ && !seeking_) {
+          if (!rebuffering_ && !video_done_ && pictures_.size() == 0 &&
+              Wall::now() - last_frame_at_ > std::chrono::milliseconds(1500)) {
+            rebuffering_ = true;
+            rebuffer_start_ = Wall::now();
+            if (has_audio_)
+              sink_.pause(true);
+            logf("player3: rebuffering begin decoder=%s decoded=%llu vpkts=%zu pics=%zu audio_q=%llu buf=%.2f",
+                 decoder_mode_ == 2 ? "HW" : "SW",
+                 (unsigned long long)decoded_frames_.load(),
+                 video_packets_.size(), pictures_.size(),
+                 (unsigned long long)sink_.queued(),
+                 source_.buffered_ratio ? source_.buffered_ratio() : -1.0);
+          } else if (rebuffering_) {
+            if (pictures_.size() >= 2 || video_done_) {
+              const auto elapsed = Wall::now() - rebuffer_start_;
+              rebuffering_ = false;
+              wall_base_ += elapsed;
+              if (audio_tail_)
+                tail_wall_ += elapsed;
+              last_frame_at_ = Wall::now();
+              if (has_audio_)
+                sink_.pause(false);
+              logf("player3: rebuffering end ms=%lld pics=%zu",
+                   (long long)std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),
+                   pictures_.size());
+            } else if (Wall::now() - rebuffer_start_ > std::chrono::seconds(10)) {
+              logf("player3: rebuffering stall timeout decoder=%s decoded=%llu vpkts=%zu pics=%zu buf=%.2f",
+                   decoder_mode_ == 2 ? "HW" : "SW",
+                   (unsigned long long)decoded_frames_.load(),
+                   video_packets_.size(), pictures_.size(),
+                   source_.buffered_ratio ? source_.buffered_ratio() : -1.0);
+              return fail("Video stream stalled while buffering");
+            }
+          }
+        }
         position_ = media_clock();
         state_.last_position = position_;
         if (!paused_ && !scrubbing_ && !seeking_ && pending_seek_ < 0 &&
@@ -2877,7 +3050,7 @@ public:
             }
           }
         }
-        if (!paused_ || seek_frame_pending_) {
+        if ((!paused_ && !rebuffering_) || seek_frame_pending_) {
           Video next, chosen;
           bool have = false;
           while (pictures_.front(next) &&

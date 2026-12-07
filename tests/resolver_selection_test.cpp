@@ -61,5 +61,30 @@ int main() {
  assert(tracks.size() == 2);
  assert(tracks[0].label == "English" && !tracks[0].automatic);
  assert(tracks[1].label == "Italiano (auto)" && tracks[1].automatic);
- std::cout<<"HLS resolution/VP9/AV1/audio selection, /live/ IDs, and captions tests passed\n";
+ // Wave 7: portrait & ultrawide effective quality height classification.
+ assert(effective_quality_height(1080, 1920) == 1080);
+ assert(effective_quality_height(2160, 3840) == 2160);
+ assert(effective_quality_height(3840, 1600) == 2160);
+ assert(effective_quality_height(1920, 1080) == 1080);
+ const std::string portrait_manifest = R"(#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1080x1920,CODECS="avc1.640028",AUDIO="a"
+portrait-1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=720x1280,CODECS="avc1.64001f",AUDIO="a"
+portrait-720.m3u8
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="a.m3u8"
+)";
+ result = pick_preferred_hls_playback("https://example.com/p.m3u8", portrait_manifest, 1080, "en");
+ assert(result && result->selected_height == 1080 && result->video_url == "https://example.com/portrait-1080.m3u8");
+ // Wave 7: resolved_stream_cache + YouTubeResolver::invalidate_cache().
+ {
+   ResolvedPlayback cached;
+   cached.stream_url = "https://example.com/cached-1080.m3u8";
+   cached.selected_height = 1080;
+   cached.quality_label = "1080p H.264 HLS";
+   store_cached_resolved_playback("vid#1#1080#auto#0", cached);
+   assert(get_cached_resolved_playback("vid#1#1080#auto#0").has_value());
+   YouTubeResolver::invalidate_cache();
+   assert(!get_cached_resolved_playback("vid#1#1080#auto#0").has_value());
+ }
+ std::cout<<"HLS resolution/VP9/AV1/audio selection, portrait/ultrawide heights, cache invalidation, /live/ IDs, and captions tests passed\n";
 }

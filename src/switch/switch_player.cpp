@@ -52,6 +52,7 @@ constexpr const char* kUmpDownloadUserAgent =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 "
     "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 constexpr size_t kInitialStreamBufferBytes = 96 * 1024;
+constexpr size_t kInitialUhdStreamBufferBytes = 192 * 1024;
 constexpr size_t kMinInitialStreamBufferBytes = 64 * 1024;
 
 std::string translate_loading_text(const std::string& value) {
@@ -318,6 +319,7 @@ public:
             source.title = request_.title;
             source.quality = active_quality_label_;
             source.captions = active_captions_;
+            source.available_heights = active_available_heights_;
             {
                 std::lock_guard<std::mutex> lock(sponsor_mutex_);
                 source.sponsor_segments = active_sponsor_segments_;
@@ -359,6 +361,9 @@ public:
                 source.url = active_local_media_path_.empty() ? active_url_ : active_local_media_path_;
             }
 
+            const std::string effective_ua = !active_user_agent_.empty()
+                ? active_user_agent_
+                : std::string(kDownloadUserAgent);
             if (!active_external_audio_url_.empty()) {
                 source.audio = std::make_shared<NativeMediaInput>();
                 source.audio->cancelled = cancelled;
@@ -370,10 +375,10 @@ public:
                 } else {
                     source.audio->url = active_external_audio_url_;
                 }
-                source.audio->user_agent = kDownloadUserAgent;
+                source.audio->user_agent = effective_ua;
                 source.audio->referer = active_referer_;
             }
-            source.user_agent = kDownloadUserAgent;
+            source.user_agent = effective_ua;
             source.referer = active_referer_;
 
             playback.ended_naturally = false;
@@ -456,39 +461,60 @@ private:
         auto* p = stream->player;
         std::mutex& mutex = stream->is_audio ? p->audio_mutex_ : p->stream_mutex_;
         auto& cv = stream->is_audio ? p->audio_cv_ : p->stream_cv_;
-        std::unique_lock<std::mutex> lock(mutex);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
-        auto count = [&]() { return stream->is_audio ? p->audio_downloaded_bytes_.load() : p->streamed_bytes_; };
-        auto done = [&]() { return stream->is_audio ? p->audio_download_done_.load() : p->stream_download_done_; };
-        while (stream->position >= count() && !done()) {
+        auto count = [&]() {
+            return stream->is_audio ? p->audio_downloaded_bytes_.load() : p->streamed_bytes_atomic_.load();
+        };
+        auto done = [&]() {
+            return stream->is_audio ? p->audio_download_done_.load() : p->stream_download_done_atomic_.load();
+        };
+        size_t available = 0;
+        int read_fd = -1;
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+            while (stream->position >= count() && !done()) {
+                if (stream->cancelled && stream->cancelled->load()) {
+                    return -2;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    log_line("player: cache read timeout");
+                    return -1;
+                }
+                cv.wait_for(lock, std::chrono::milliseconds(50));
+            }
             if (stream->cancelled && stream->cancelled->load()) {
                 return -2;
             }
-            if (std::chrono::steady_clock::now() >= deadline) {
-                log_line("player: cache read timeout");
+            const size_t total = count();
+            available = total > stream->position ? total - stream->position : 0;
+            if (!available) {
+                return (stream->is_audio ? p->audio_download_success_.load() : p->stream_download_success_) ? 0 : -1;
+            }
+            read_fd = stream->is_audio
+                ? (p->audio_read_fd_ >= 0 ? p->audio_read_fd_ : p->audio_cache_fd_)
+                : (p->stream_read_fd_ >= 0 ? p->stream_read_fd_ : p->stream_cache_fd_);
+            if (read_fd < 0) {
                 return -1;
             }
-            cv.wait_for(lock, std::chrono::milliseconds(50));
+            // If using a dedicated read-only FD, release mutex before SD read
+            // so CURL writes and 60Hz HUD polling never block on SD reads.
+            if (stream->is_audio ? (p->audio_read_fd_ >= 0) : (p->stream_read_fd_ >= 0)) {
+                lock.unlock();
+                size_t got = read_at_fd(read_fd, buffer, std::min<size_t>(available, bytes), stream->position);
+                stream->position += got;
+                return got ? static_cast<int64_t>(got) : -1;
+            }
+            size_t got = read_at_fd(read_fd, buffer, std::min<size_t>(available, bytes), stream->position);
+            stream->position += got;
+            return got ? static_cast<int64_t>(got) : -1;
         }
-        if (stream->cancelled && stream->cancelled->load()) {
-            return -2;
-        }
-        size_t available = count() > stream->position ? count() - stream->position : 0;
-        if (!available) {
-            return (stream->is_audio ? p->audio_download_success_.load() : p->stream_download_success_) ? 0 : -1;
-        }
-        int fd = stream->is_audio ? p->audio_cache_fd_ : p->stream_cache_fd_;
-        size_t got = read_at_fd(fd, buffer, std::min<size_t>(available, bytes), stream->position);
-        stream->position += got;
-        return got ? static_cast<int64_t>(got) : -1;
     }
 
     static int64_t native_stream_seek(void* cookie, int64_t offset, int whence) {
         auto* stream = static_cast<StreamSession*>(cookie);
         auto* p = stream->player;
-        std::unique_lock<std::mutex> lock(stream->is_audio ? p->audio_mutex_ : p->stream_mutex_);
-        size_t available = stream->is_audio ? p->audio_downloaded_bytes_.load() : p->streamed_bytes_;
-        bool done = stream->is_audio ? p->audio_download_done_.load() : p->stream_download_done_;
+        size_t available = stream->is_audio ? p->audio_downloaded_bytes_.load() : p->streamed_bytes_atomic_.load();
+        bool done = stream->is_audio ? p->audio_download_done_.load() : p->stream_download_done_atomic_.load();
         if (whence & AVSEEK_SIZE) {
             return done ? static_cast<int64_t>(available) : AVERROR(ENOSYS);
         }
@@ -537,15 +563,32 @@ private:
             return 0;
         }
         const size_t total_size = size * nmemb;
-        std::lock_guard<std::mutex> lock(player->stream_mutex_);
-        if (player->stream_cache_fd_ < 0) {
-            return 0;
+        size_t written = 0;
+        if (player->stream_read_fd_ < 0) {
+            // Shared FD fallback (Horizon OS sdmc: exclusive O_RDWR lock):
+            // serialize lseek+write with native_stream_read()'s lseek+read.
+            std::lock_guard<std::mutex> lock(player->stream_mutex_);
+            if (player->stream_cache_fd_ < 0) {
+                return 0;
+            }
+            const size_t write_offset = player->streamed_bytes_;
+            written = write_at_fd(
+                player->stream_cache_fd_, static_cast<const char*>(ptr), total_size, write_offset);
+            player->streamed_bytes_ = write_offset + written;
+            player->streamed_bytes_atomic_.store(player->streamed_bytes_);
+        } else {
+            const int fd = player->stream_cache_fd_;
+            if (fd < 0) {
+                return 0;
+            }
+            const size_t write_offset = player->streamed_bytes_atomic_.load();
+            written = write_at_fd(
+                fd, static_cast<const char*>(ptr), total_size, write_offset);
+            const size_t next_bytes = write_offset + written;
+            std::lock_guard<std::mutex> lock(player->stream_mutex_);
+            player->streamed_bytes_ = next_bytes;
+            player->streamed_bytes_atomic_.store(next_bytes);
         }
-
-        const size_t write_offset = player->streamed_bytes_;
-        const size_t written = write_at_fd(
-            player->stream_cache_fd_, static_cast<const char*>(ptr), total_size, write_offset);
-        player->streamed_bytes_ += written;
         player->stream_cv_.notify_all();
         return written;
     }
@@ -556,15 +599,30 @@ private:
             return 0;
         }
         const size_t total_size = size * nmemb;
-        std::lock_guard<std::mutex> lock(player->audio_mutex_);
-        if (player->audio_cache_fd_ < 0) {
-            return 0;
+        size_t write_offset = 0;
+        size_t written = 0;
+        if (player->audio_read_fd_ < 0) {
+            // Shared FD fallback (Horizon OS sdmc: exclusive O_RDWR lock):
+            // serialize lseek+write with native_stream_read()'s lseek+read.
+            std::lock_guard<std::mutex> lock(player->audio_mutex_);
+            if (player->audio_cache_fd_ < 0) {
+                return 0;
+            }
+            write_offset = player->audio_downloaded_bytes_.load();
+            written = write_at_fd(
+                player->audio_cache_fd_, static_cast<const char*>(ptr), total_size, write_offset);
+            player->audio_downloaded_bytes_.store(write_offset + written);
+        } else {
+            const int fd = player->audio_cache_fd_;
+            if (fd < 0) {
+                return 0;
+            }
+            write_offset = player->audio_downloaded_bytes_.load();
+            written = write_at_fd(
+                fd, static_cast<const char*>(ptr), total_size, write_offset);
+            std::lock_guard<std::mutex> lock(player->audio_mutex_);
+            player->audio_downloaded_bytes_.store(write_offset + written);
         }
-
-        const size_t write_offset = player->audio_downloaded_bytes_.load();
-        const size_t written = write_at_fd(
-            player->audio_cache_fd_, static_cast<const char*>(ptr), total_size, write_offset);
-        player->audio_downloaded_bytes_.store(write_offset + written);
         if (write_offset == 0 && written > 0) {
             logf("player: audio first bytes received=%zu", written);
         }
@@ -621,6 +679,7 @@ private:
         active_referer_ = fallback_referer_;
         active_http_header_fields_ = fallback_http_header_fields_;
         active_quality_label_ = fallback_quality_label_;
+        active_user_agent_ = fallback_user_agent_;
         active_hls_bitrate_ = 0;
         active_external_audio_url_ = fallback_external_audio_url_;
         active_use_ump_ = false;
@@ -647,6 +706,7 @@ private:
         active_referer_ = request_.referer;
         active_http_header_fields_ = request_.http_header_fields;
         active_quality_label_.clear();
+        active_user_agent_.clear();
         active_captions_.clear();
         active_audio_language_.clear();
         active_hls_bitrate_ = 0;
@@ -655,6 +715,7 @@ private:
         fallback_referer_.clear();
         fallback_http_header_fields_.clear();
         fallback_quality_label_.clear();
+        fallback_user_agent_.clear();
         fallback_external_audio_url_.clear();
         fallback_attempted_ = false;
         active_use_ump_ = false;
@@ -695,37 +756,16 @@ private:
             }
         }
 
+        // Use YouTubeResolver's own thread-safe cache (invalidated immediately
+        // when Settings playback_quality changes) as the single source of truth.
         YouTubeResolver resolver;
         resolver.set_quality_override(quality_override_);
-        struct CachedResolution {
-            std::string key;
-            ResolvedPlayback value;
-            std::chrono::steady_clock::time_point time;
-        };
-        static std::vector<CachedResolution> resolutions;
-        static std::mutex resolutions_mutex;
-        const auto key = request_.url + "#" + std::to_string(
-            preferred_height_for_quality(
-                quality_override_.value_or(SettingsStore::instance().settings().playback_quality)));
-        std::optional<ResolvedPlayback> resolved;
-        {
-            std::lock_guard<std::mutex> lock(resolutions_mutex);
-            for (const auto& entry : resolutions) {
-                if (entry.key == key && std::chrono::steady_clock::now() - entry.time < std::chrono::seconds(120)) {
-                    resolved = entry.value;
-                    break;
-                }
-            }
-        }
-        const bool cache_hit = resolved.has_value();
-        if (!resolved) {
-            resolved = resolver.resolve(
-                request_.url,
-                error,
-                [this](const std::string& title, const std::string& detail) {
-                    set_loading_status(translate_loading_text(title), translate_loading_text(detail));
-                });
-        }
+        auto resolved = resolver.resolve(
+            request_.url,
+            error,
+            [this](const std::string& title, const std::string& detail) {
+                set_loading_status(translate_loading_text(title), translate_loading_text(detail));
+            });
         if (!resolved.has_value()) {
             return false;
         }
@@ -733,24 +773,21 @@ private:
         if (prepare_cancelled_) {
             return false;
         }
-        if (!resolved->is_live && !cache_hit) {
-            std::lock_guard<std::mutex> lock(resolutions_mutex);
-            resolutions.erase(
-                std::remove_if(resolutions.begin(), resolutions.end(), [&](const auto& entry) {
-                    return entry.key == key;
-                }),
-                resolutions.end());
-            if (resolutions.size() >= 4) {
-                resolutions.erase(resolutions.begin());
-            }
-            resolutions.push_back({key, *resolved, std::chrono::steady_clock::now()});
-        }
 
         active_captions_ = resolved->captions;
+        for (int h : resolved->available_heights) {
+            if ((h == 360 || h == 720 || h == 1080 || h == 1440 || h == 2160)
+                && std::find(active_available_heights_.begin(), active_available_heights_.end(), h)
+                    == active_available_heights_.end()) {
+                active_available_heights_.push_back(h);
+            }
+        }
+        std::sort(active_available_heights_.begin(), active_available_heights_.end());
         active_url_ = resolved->stream_url;
         active_referer_ = resolved->referer;
         active_http_header_fields_ = resolved->http_header_fields;
         active_quality_label_ = resolved->quality_label;
+        active_user_agent_ = resolved->user_agent;
         active_audio_language_ = resolved->audio_language;
         active_hls_bitrate_ = resolved->hls_bitrate;
         active_external_audio_url_ = resolved->external_audio_url;
@@ -758,6 +795,7 @@ private:
         fallback_referer_ = resolved->fallback_referer;
         fallback_http_header_fields_ = resolved->fallback_http_header_fields;
         fallback_quality_label_ = resolved->fallback_quality_label;
+        fallback_user_agent_ = resolved->fallback_user_agent;
         fallback_external_audio_url_ = resolved->fallback_external_audio_url;
         active_use_ump_ = resolved->use_ump;
         active_is_live_ = resolved->is_live;
@@ -832,6 +870,10 @@ private:
 
         {
             std::lock_guard<std::mutex> lock(stream_mutex_);
+            if (stream_read_fd_ >= 0) {
+                ::close(stream_read_fd_);
+                stream_read_fd_ = -1;
+            }
             if (stream_cache_fd_ >= 0) {
                 ::close(stream_cache_fd_);
                 stream_cache_fd_ = -1;
@@ -841,6 +883,9 @@ private:
             stream_download_success_ = false;
             stream_download_error_.clear();
         }
+        streamed_bytes_atomic_.store(0);
+        stream_download_done_atomic_.store(false);
+        stream_download_success_atomic_.store(false);
         stream_total_bytes_ = 0;
 
         if (!stream_cache_path_.empty()) {
@@ -937,7 +982,8 @@ private:
     }
 
     bool perform_chunked_ranged_download(long& status_code) {
-        constexpr uint64_t kChunkBytes = 1024 * 1024;
+        constexpr uint64_t kFirstChunkBytes = 512 * 1024;
+        constexpr uint64_t kSteadyChunkBytes = 2 * 1024 * 1024;
         constexpr int kMaxRetries = 5;
         const auto total_size = find_query_u64(active_url_, "clen");
         if (!total_size.has_value() || *total_size == 0) {
@@ -955,12 +1001,12 @@ private:
         for (const auto& h : extra_headers) {
             ch_headers = curl_slist_append(ch_headers, h.c_str());
         }
+        const char* chunk_ua = active_use_ump_
+            ? kUmpDownloadUserAgent
+            : (!active_user_agent_.empty() ? active_user_agent_.c_str() : kDownloadUserAgent);
         curl_easy_setopt(ch, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(ch, CURLOPT_MAXREDIRS, 10L);
-        curl_easy_setopt(
-            ch,
-            CURLOPT_USERAGENT,
-            active_use_ump_ ? kUmpDownloadUserAgent : kDownloadUserAgent);
+        curl_easy_setopt(ch, CURLOPT_USERAGENT, chunk_ua);
         curl_easy_setopt(ch, CURLOPT_SSL_VERIFYPEER, 1L);
         curl_easy_setopt(ch, CURLOPT_SSL_VERIFYHOST, 2L);
         curl_easy_setopt(ch, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
@@ -984,11 +1030,7 @@ private:
         bool completed = false;
         int rn = 0;
         while (!stream_abort_.load()) {
-            size_t chunk_start = 0;
-            {
-                std::lock_guard<std::mutex> lock(stream_mutex_);
-                chunk_start = streamed_bytes_;
-            }
+            const size_t chunk_start = streamed_bytes_atomic_.load();
 
             if (chunk_start >= *total_size) {
                 status_code = 206;
@@ -996,8 +1038,9 @@ private:
                 break;
             }
 
+            const uint64_t chunk_len = (rn == 0) ? kFirstChunkBytes : kSteadyChunkBytes;
             const uint64_t chunk_end = std::min<uint64_t>(
-                *total_size - 1, static_cast<uint64_t>(chunk_start) + kChunkBytes - 1);
+                *total_size - 1, static_cast<uint64_t>(chunk_start) + chunk_len - 1);
             const std::string range = std::to_string(chunk_start) + "-" + std::to_string(chunk_end);
             const std::string chunk_url = build_ranged_url(active_url_, range, rn);
             update_download_progress(static_cast<curl_off_t>(*total_size), static_cast<curl_off_t>(chunk_start));
@@ -1086,6 +1129,7 @@ private:
             error = "stream cache file open failed";
             return false;
         }
+        stream_read_fd_ = ::open(stream_cache_path_.c_str(), O_RDONLY);
 
         {
             std::lock_guard<std::mutex> lock(stream_mutex_);
@@ -1094,6 +1138,9 @@ private:
             stream_download_success_ = false;
             stream_download_error_.clear();
         }
+        streamed_bytes_atomic_.store(0);
+        stream_download_done_atomic_.store(false);
+        stream_download_success_atomic_.store(false);
 
         stream_total_bytes_ = find_query_u64(active_url_, "clen").value_or(0);
         stream_abort_.store(false);
@@ -1129,8 +1176,10 @@ private:
                 }
 
                 const char* ua = is_googlevideo
-                    ? (active_use_ump_ ? kUmpDownloadUserAgent : kDownloadUserAgent)
-                    : kUserAgent;
+                    ? (active_use_ump_
+                        ? kUmpDownloadUserAgent
+                        : (!active_user_agent_.empty() ? active_user_agent_.c_str() : kDownloadUserAgent))
+                    : (!active_user_agent_.empty() ? active_user_agent_.c_str() : kUserAgent);
 
                 curl_easy_setopt(curl, CURLOPT_URL, active_url_.c_str());
                 curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -1162,12 +1211,13 @@ private:
                 curl_easy_cleanup(curl);
             }
 
+            const bool dl_success =
+                !stream_abort_.load() && result == CURLE_OK
+                && ((status_code >= 200 && status_code < 300) || status_code == 206);
             {
                 std::lock_guard<std::mutex> lock(stream_mutex_);
                 stream_download_done_ = true;
-                stream_download_success_ =
-                    !stream_abort_.load() && result == CURLE_OK
-                    && ((status_code >= 200 && status_code < 300) || status_code == 206);
+                stream_download_success_ = dl_success;
                 if (!stream_download_success_) {
                     logf("player: stream download failed url=%s curl=%d status=%ld",
                          active_url_.c_str(),
@@ -1179,16 +1229,23 @@ private:
                 } else {
                     logf("player: stream download complete bytes=%zu", streamed_bytes_);
                 }
-                stream_cv_.notify_all();
             }
+            stream_download_success_atomic_.store(dl_success);
+            stream_download_done_atomic_.store(true);
+            stream_cv_.notify_all();
         });
 
+        const bool is_uhd =
+            active_quality_label_.find("2160") != std::string::npos
+            || active_quality_label_.find("4K") != std::string::npos
+            || active_quality_label_.find("1440") != std::string::npos;
+        const size_t target_initial = is_uhd ? kInitialUhdStreamBufferBytes : kInitialStreamBufferBytes;
         const size_t initial_bytes = active_hls_bitrate_ > 0
             ? std::clamp<size_t>(
                   static_cast<size_t>(active_hls_bitrate_) / 8,
                   kMinInitialStreamBufferBytes,
-                  kInitialStreamBufferBytes)
-            : kInitialStreamBufferBytes;
+                  target_initial)
+            : target_initial;
         std::unique_lock<std::mutex> lock(stream_mutex_);
         while (streamed_bytes_ < initial_bytes && !stream_download_done_ && !prepare_cancelled_) {
             stream_cv_.wait_for(lock, std::chrono::milliseconds(50));
@@ -1212,6 +1269,7 @@ private:
         const std::string source_url = active_external_audio_url_;
         const std::string source_referer = active_referer_;
         const std::string source_headers = active_http_header_fields_;
+        const std::string source_ua = active_user_agent_;
         const bool source_use_ump = active_use_ump_;
         if (source_url.empty() || is_manifest_url(source_url)) {
             return;
@@ -1227,6 +1285,9 @@ private:
         {
             std::lock_guard<std::mutex> lock(audio_mutex_);
             audio_cache_fd_ = ::open(audio_cache_path_.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0666);
+            if (audio_cache_fd_ >= 0) {
+                audio_read_fd_ = ::open(audio_cache_path_.c_str(), O_RDONLY);
+            }
         }
         if (audio_cache_fd_ < 0) {
             audio_download_done_.store(true);
@@ -1237,7 +1298,7 @@ private:
 
         audio_total_bytes_ = find_query_u64(source_url, "clen").value_or(0);
         logf("player: start audio prefetch kind=split-audio url=%s", source_url.c_str());
-        audio_download_thread_ = std::thread([this, source_url, source_referer, source_headers, source_use_ump]() {
+        audio_download_thread_ = std::thread([this, source_url, source_referer, source_headers, source_ua, source_use_ump]() {
             std::string thread_audio_err;
             CURL* curl = curl_easy_init();
             if (!curl) {
@@ -1259,8 +1320,10 @@ private:
 
             const bool is_googlevideo_audio = contains_case_insensitive(source_url, "googlevideo.com/videoplayback");
             const char* audio_ua = is_googlevideo_audio
-                ? (source_use_ump ? kUmpDownloadUserAgent : kDownloadUserAgent)
-                : kUserAgent;
+                ? (source_use_ump
+                    ? kUmpDownloadUserAgent
+                    : (!source_ua.empty() ? source_ua.c_str() : kDownloadUserAgent))
+                : (!source_ua.empty() ? source_ua.c_str() : kUserAgent);
 
             curl_easy_setopt(curl, CURLOPT_URL, source_url.c_str());
             curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
@@ -1440,6 +1503,10 @@ private:
         }
         {
             std::lock_guard<std::mutex> lock(audio_mutex_);
+            if (audio_read_fd_ >= 0) {
+                ::close(audio_read_fd_);
+                audio_read_fd_ = -1;
+            }
             if (audio_cache_fd_ >= 0) {
                 ::close(audio_cache_fd_);
                 audio_cache_fd_ = -1;
@@ -1477,15 +1544,10 @@ private:
             return std::nullopt;
         }
 
-        size_t downloaded = 0;
-        bool done = false;
-        bool success = false;
-        {
-            std::lock_guard<std::mutex> lock(stream_mutex_);
-            downloaded = streamed_bytes_;
-            done = stream_download_done_;
-            success = stream_download_success_;
-        }
+        // Lock-free 60Hz HUD polling so rendering never stalls SD I/O.
+        const size_t downloaded = streamed_bytes_atomic_.load();
+        const bool done = stream_download_done_atomic_.load();
+        const bool success = stream_download_success_atomic_.load();
 
         double ratio = 1.0;
         if (!(done && success)) {
@@ -1734,6 +1796,7 @@ private:
     SDL_Window* window_ = nullptr;
     std::optional<PlaybackQualityMode> quality_override_;
     std::vector<CaptionTrack> active_captions_;
+    std::vector<int> active_available_heights_;
     std::vector<SponsorSegment> active_sponsor_segments_;
     mutable std::mutex sponsor_mutex_;
     std::thread sponsor_thread_;
@@ -1749,6 +1812,7 @@ private:
     std::string active_referer_;
     std::string active_http_header_fields_;
     std::string active_quality_label_;
+    std::string active_user_agent_;
     std::string active_audio_language_;
     int active_hls_bitrate_ = 0;
     std::string active_external_audio_url_;
@@ -1762,6 +1826,7 @@ private:
     std::string fallback_referer_;
     std::string fallback_http_header_fields_;
     std::string fallback_quality_label_;
+    std::string fallback_user_agent_;
     std::string fallback_external_audio_url_;
     bool active_use_ump_ = false;
     bool active_is_live_ = false;
@@ -1772,12 +1837,17 @@ private:
     std::string audio_cache_path_;
     std::string active_local_media_path_;
     int stream_cache_fd_ = -1;
+    int stream_read_fd_ = -1;
     int audio_cache_fd_ = -1;
+    int audio_read_fd_ = -1;
     mutable std::mutex stream_mutex_;
     mutable std::mutex audio_mutex_;
     std::condition_variable stream_cv_;
     std::condition_variable audio_cv_;
     size_t streamed_bytes_ = 0;
+    std::atomic<size_t> streamed_bytes_atomic_{0};
+    std::atomic<bool> stream_download_done_atomic_{false};
+    std::atomic<bool> stream_download_success_atomic_{false};
     uint64_t stream_total_bytes_ = 0;
     uint64_t audio_total_bytes_ = 0;
     bool stream_download_done_ = false;

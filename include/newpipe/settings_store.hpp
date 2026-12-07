@@ -1,11 +1,17 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <string>
 
 #include "newpipe/youtube_resolver.hpp"
 
 namespace newpipe {
+
+// Incremented whenever playback_quality is updated/reset/reloaded so resolver
+// and player caches never serve stale stream resolutions across quality changes.
+inline std::atomic<uint64_t> settings_quality_epoch{0};
 
 struct AppSettings {
     std::string language = "auto";

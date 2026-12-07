@@ -3220,7 +3220,7 @@ std::vector<SponsorSegment> YouTubeCatalogService::fetch_sponsor_segments(
 
     const auto response = this->client_->get(
         std::string(kSponsorBlockApiPrefix) + video_id,
-        {{"User-Agent", "KaiTube/1.0.0"}});
+        {{"User-Agent", "KaiTube/1.0.1"}});
     if (!response.has_value() || response->empty()) {
         return {};
     }
