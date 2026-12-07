@@ -29,7 +29,7 @@
     "none": "Nessuno",
     "refresh": "Aggiorna",
     "service_init_failed": "Avvio del servizio non riuscito: {}",
-    "count_with_title": "{} • {} elementi"
+    "count_with_title": "{} | {} elementi"
   },
   "home": {
     "category_action": "Categoria",
@@ -43,7 +43,7 @@
     "ime_subtitle": "Video o canale",
     "prompt": "Premi X per cercare",
     "no_results": "Nessun risultato per \"{}\"",
-    "results_count": "\"{}\" • {} risultati"
+    "results_count": "\"{}\" | {} risultati"
   },
   "subscriptions": {
     "session_action": "Account",
@@ -51,7 +51,7 @@
     "feed_load_failed": "Impossibile caricare le iscrizioni",
     "current_source": "Origine attuale:\n{}",
     "session_prefix": "Account: {}",
-    "controls": "A Riproduci • Y Info • X Aggiorna • R Account",
+    "controls": "A Riproduci | Y Info | X Aggiorna | R Account",
     "signed_out_title": "Accesso richiesto",
     "session_dialog": {
       "load_file": "Carica file",
@@ -80,7 +80,7 @@
     "history": "Cronologia locale",
     "favorites_empty": "Nessun preferito. L passa alla cronologia, R cancella questa sezione.",
     "history_empty": "Qui appariranno i video riprodotti. L passa ai preferiti, R cancella la cronologia.",
-    "controls": "A Riproduci • X Aggiorna • L Sezione • R Cancella • Y Playlist",
+    "controls": "A Riproduci | X Aggiorna | L Sezione | R Cancella | Y Playlist",
     "clear_failed": "Cancellazione non riuscita",
     "favorites_cleared": "Preferiti cancellati",
     "history_cleared": "Cronologia cancellata"
@@ -195,11 +195,11 @@
     "default_title": "Dettagli video",
     "no_description": "Nessuna descrizione disponibile.",
     "status_play": "A Riproduci",
-    "status_channel": " • X Canale",
-    "status_related": " • Y Correlati",
-    "status_more": " • L Altro",
-    "status_comments": " • L Commenti",
-    "status_favorite": " • R Preferito",
+    "status_channel": " | X Canale",
+    "status_related": " | Y Correlati",
+    "status_more": " | L Altro",
+    "status_comments": " | L Commenti",
+    "status_favorite": " | R Preferito",
     "playback_url_failed": "Impossibile ottenere l'indirizzo video",
     "channel_load_failed": "Impossibile caricare il canale",
     "related_load_failed": "Impossibile caricare i video correlati",
@@ -213,7 +213,7 @@
     "favorite_removed": "Rimosso dai preferiti"
   },
   "feed": {
-    "subtitle": "A Riproduci • Y Dettagli • B Indietro"
+    "subtitle": "A Riproduci | Y Dettagli | B Indietro"
   },
   "comments": {
     "title": "Commenti",
@@ -230,7 +230,7 @@
       "playing": "IN RIPRODUZIONE",
       "volume": "VOL"
     },
-    "osd_controls": "A Pausa • B Indietro • X Opzioni • Y Barra • L/R 10s",
+    "osd_controls": "A Pausa | B Indietro | X Opzioni | Y Barra | L/R 10s",
     "osd": {
       "auto": "COMANDI AUTOMATICI",
       "locked": "COMANDI VISIBILI",
@@ -244,7 +244,7 @@
       "seek_buffer_limit": "CARICATO FINO A {}"
     },
     "loading": {
-      "preparing_playback": "Preparazione video • B Indietro",
+      "preparing_playback": "Preparazione video | B Indietro",
       "opening_media_stream": "Apertura del flusso",
       "waiting_for_mpv_load": "Preparazione del lettore",
       "opening_direct_media": "Apertura video diretto",

@@ -25,6 +25,7 @@
 #include "newpipe/ui_job.hpp"
 #include "newpipe/ui_text.hpp"
 #include "newpipe/youtube_catalog_service.hpp"
+#include "view/svg_image.hpp"
 #include "view/tab_focus.hpp"
 
 namespace {
@@ -533,10 +534,12 @@ public:
     }
 
     brls::View* createContentView() override {
+        brls::Theme theme = brls::Application::getTheme();
+
         auto* root = new brls::Box(brls::Axis::COLUMN);
         root->setWidthPercentage(100);
         root->setHeightPercentage(100);
-        root->setBackgroundColor(nvgRGB(10, 15, 26));
+        root->setBackgroundColor(theme["color/newpipe_bg"]);
         root->setAlignItems(brls::AlignItems::CENTER);
         root->setJustifyContent(brls::JustifyContent::CENTER);
         root->setPadding(24, 36, 24, 36);
@@ -545,8 +548,8 @@ public:
         card->setWidth(960);
         card->setClipsToBounds(true);
         card->setCornerRadius(18);
-        card->setBackgroundColor(nvgRGB(20, 27, 41));
-        card->setBorderColor(nvgRGB(34, 46, 68));
+        card->setBackgroundColor(theme["color/newpipe_card"]);
+        card->setBorderColor(theme["color/newpipe_border"]);
         card->setBorderThickness(1.0f);
         card->setPadding(28, 32, 28, 32);
 
@@ -557,20 +560,19 @@ public:
 
         auto* badge = new brls::Box(brls::Axis::ROW);
         badge->setCornerRadius(8);
-        badge->setPadding(4, 10, 4, 10);
+        badge->setPadding(6, 8, 6, 8);
         badge->setMarginRight(12);
-        badge->setBackgroundColor(nvgRGB(255, 82, 107));
-        auto* playGlyph = new brls::Label();
-        playGlyph->setText("▶");
-        playGlyph->setFontSize(18);
-        playGlyph->setTextColor(nvgRGB(255, 255, 255));
-        badge->addView(playGlyph);
+        badge->setBackgroundColor(theme["color/newpipe"]);
+        auto* playIcon = new SVGImage();
+        playIcon->setDimensions(18, 18);
+        playIcon->setImageFromSVGRes("svg/play_badge.svg");
+        badge->addView(playIcon);
         header->addView(badge);
 
         auto* title = new brls::Label();
         title->setText(newpipe::ui("Accedi con YouTube TV (QR / Codice)"));
         title->setFontSize(26);
-        title->setTextColor(nvgRGB(245, 247, 252));
+        title->setTextColor(theme["color/newpipe_text"]);
         header->addView(title);
         card->addView(header);
 
@@ -589,37 +591,37 @@ public:
         auto* step1 = new brls::Label();
         step1->setText(newpipe::ui("1. Inquadra il QR code oppure visita dal telefono/PC:"));
         step1->setFontSize(16);
-        step1->setTextColor(nvgRGB(154, 168, 194));
+        step1->setTextColor(theme["color/newpipe_text_muted"]);
         step1->setMarginBottom(6);
         infoCol->addView(step1);
 
         urlLabel_ = new brls::Label();
         urlLabel_->setText("https://www.google.com/device");
         urlLabel_->setFontSize(22);
-        urlLabel_->setTextColor(nvgRGB(255, 82, 107));
+        urlLabel_->setTextColor(theme["color/newpipe"]);
         urlLabel_->setMarginBottom(16);
         infoCol->addView(urlLabel_);
 
         auto* step2 = new brls::Label();
         step2->setText(newpipe::ui("2. Inserisci questo codice di attivazione:"));
         step2->setFontSize(16);
-        step2->setTextColor(nvgRGB(154, 168, 194));
+        step2->setTextColor(theme["color/newpipe_text_muted"]);
         step2->setMarginBottom(8);
         infoCol->addView(step2);
 
         auto* codeBox = new brls::Box(brls::Axis::ROW);
         codeBox->setCornerRadius(12);
-        codeBox->setBackgroundColor(nvgRGB(10, 15, 26));
-        codeBox->setBorderColor(nvgRGB(43, 59, 89));
+        codeBox->setBackgroundColor(theme["color/newpipe_bg"]);
+        codeBox->setBorderColor(theme["color/newpipe_border"]);
         codeBox->setBorderThickness(1.0f);
         codeBox->setPadding(12, 22, 12, 22);
         codeBox->setMarginBottom(16);
         codeBox->setJustifyContent(brls::JustifyContent::CENTER);
 
         codeLabel_ = new brls::Label();
-        codeLabel_->setText("• • • • - • • • •");
+        codeLabel_->setText("---- - ----");
         codeLabel_->setFontSize(34);
-        codeLabel_->setTextColor(nvgRGB(245, 247, 252));
+        codeLabel_->setTextColor(theme["color/newpipe_text"]);
         codeBox->addView(codeLabel_);
         infoCol->addView(codeBox);
 
@@ -627,7 +629,7 @@ public:
         statusLabel_->setText(newpipe::ui("Richiesta codice YouTube TV in corso..."));
         statusLabel_->setFontSize(16);
         statusLabel_->setLineHeight(1.4f);
-        statusLabel_->setTextColor(nvgRGB(189, 199, 217));
+        statusLabel_->setTextColor(theme["color/newpipe_text_body"]);
         infoCol->addView(statusLabel_);
 
         body->addView(infoCol);
@@ -754,7 +756,7 @@ private:
         life_ = std::make_shared<newpipe::UiLifetime>();
         cancel_flag_ = std::make_shared<std::atomic<bool>>(false);
 
-        if (codeLabel_) codeLabel_->setText("• • • • - • • • •");
+        if (codeLabel_) codeLabel_->setText("---- - ----");
         if (qrView_) qrView_->setData("");
         if (statusLabel_) {
             statusLabel_->setText(newpipe::ui("Richiesta codice YouTube TV in corso..."));
@@ -926,7 +928,7 @@ void show_google_login(bool, std::function<void()> on_changed) {
 
     std::string title = newpipe::tr("settings/session/title");
     if (signed_in) {
-        title += " • " + (is_tv_oauth ? newpipe::ui("YouTube TV")
+        title += " | " + (is_tv_oauth ? newpipe::ui("YouTube TV")
                                       : newpipe::tr("settings/session/saved"));
     }
 

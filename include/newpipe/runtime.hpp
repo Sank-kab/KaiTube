@@ -26,6 +26,7 @@ std::optional<PlaybackRequest> take_pending_playback();
 void clear_pending_playback();
 
 void set_autoplay_queue(std::vector<StreamItem> items, size_t next_index);
+std::optional<StreamItem> peek_next_autoplay_item();
 std::optional<StreamItem> take_next_autoplay_item();
 void clear_autoplay_queue();
 

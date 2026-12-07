@@ -18,8 +18,41 @@ constexpr size_t kGridColumns = 3;
 std::vector<newpipe::StreamItem> cached_items;
 std::string cached_query;
 std::string cached_continuation;
+newpipe::SearchFilters cached_filters;
 uint64_t cached_epoch = 0;
+
+std::string sort_label(const std::string &v) {
+  if (v == "upload_date") return newpipe::ui("Data caricamento");
+  if (v == "view_count") return newpipe::ui("Visualizzazioni");
+  if (v == "rating") return newpipe::ui("Valutazione");
+  return newpipe::ui("Rilevanza");
 }
+
+std::string date_label(const std::string &v) {
+  if (v == "hour") return newpipe::ui("Ultima ora");
+  if (v == "today") return newpipe::ui("Oggi");
+  if (v == "week") return newpipe::ui("Settimana");
+  if (v == "month") return newpipe::ui("Mese");
+  if (v == "year") return newpipe::ui("Anno");
+  return newpipe::ui("Qualsiasi");
+}
+
+std::string duration_label(const std::string &v) {
+  if (v == "short") return "< 4 min";
+  if (v == "medium") return "4-20 min";
+  if (v == "long") return "> 20 min";
+  return newpipe::ui("Qualsiasi");
+}
+
+std::string type_label(const std::string &v) {
+  if (v == "video") return newpipe::ui("Video");
+  if (v == "channel") return newpipe::tr("detail/channel_action");
+  if (v == "playlist") return newpipe::ui("Playlist");
+  if (v == "live") return newpipe::tr("settings/home_kiosk/options/live");
+  return newpipe::ui("Tutti");
+}
+
+}  // namespace
 
 SearchTab::SearchTab() : service_() {
   this->inflateFromXMLRes("xml/tabs/search.xml");
@@ -27,6 +60,7 @@ SearchTab::SearchTab() : service_() {
   if (statusLabel) {
     statusLabel->setText(newpipe::tr("search/prompt"));
   }
+  updateFilterBadge();
   brls::delay(50, [this, life = life_]() {
     if (!life->alive)
       return;
@@ -42,8 +76,10 @@ void SearchTab::onCreate() {
     items_ = cached_items;
     lastQuery_ = cached_query;
     continuationToken_ = cached_continuation;
+    filters_ = cached_filters;
     loadingMore_ = false;
     interactionReady_ = true;
+    updateFilterBadge();
     buildGrid();
     if (statusLabel)
       statusLabel->setText(
@@ -79,6 +115,12 @@ void SearchTab::onCreate() {
             80, lastQuery_);
         return true;
       });
+  this->registerTabAction(
+      newpipe::ui("Filtri"), brls::ControllerButton::BUTTON_RB,
+      [this](brls::View *) {
+        openFiltersMenu();
+        return true;
+      });
   // Registered on the sidebar item as well: until a query returns results this
   // tab has no focusable child, so focus can never leave the sidebar and a
   // content-only action would be unreachable.
@@ -91,6 +133,143 @@ void SearchTab::onCreate() {
             80, lastQuery_);
         return true;
       });
+}
+
+void SearchTab::updateFilterBadge() {
+  if (!filterPill || !filterLabel) {
+    return;
+  }
+  int active_count = 0;
+  if (!filters_.sort_by.empty()) ++active_count;
+  if (!filters_.upload_date.empty()) ++active_count;
+  if (!filters_.duration.empty()) ++active_count;
+  if (!filters_.type.empty()) ++active_count;
+
+  if (active_count == 0) {
+    filterPill->setVisibility(brls::Visibility::GONE);
+    return;
+  }
+  filterLabel->setText(newpipe::ui("Filtri") + " (" + std::to_string(active_count) + ")");
+  filterPill->setVisibility(brls::Visibility::VISIBLE);
+}
+
+void SearchTab::openFiltersMenu() {
+  std::vector<std::string> options = {
+      newpipe::ui("Ordina per") + ": " + sort_label(filters_.sort_by),
+      newpipe::ui("Data") + ": " + date_label(filters_.upload_date),
+      newpipe::ui("Durata") + ": " + duration_label(filters_.duration),
+      newpipe::ui("Tipo") + ": " + type_label(filters_.type),
+  };
+  const bool has_active = !filters_.empty();
+  if (has_active) {
+    options.push_back(newpipe::ui("Reimposta filtri"));
+  }
+
+  auto *menu = new brls::Dropdown(
+      newpipe::ui("Filtri di ricerca"),
+      options,
+      [](int) {},
+      0,
+      [this, life = life_, has_active](int choice) {
+        if (!life->alive || choice < 0) {
+          return;
+        }
+        brls::sync([this, life, choice, has_active]() {
+          if (!life->alive) return;
+          if (has_active && choice == 4) {
+            filters_ = {};
+            cached_filters = filters_;
+            updateFilterBadge();
+            if (!lastQuery_.empty()) {
+              doSearch(lastQuery_);
+            }
+            return;
+          }
+          if (choice >= 0 && choice <= 3) {
+            openFilterSubmenu(choice);
+          }
+        });
+      });
+  brls::Application::pushActivity(new brls::Activity(menu));
+}
+
+void SearchTab::openFilterSubmenu(int category) {
+  std::string title;
+  std::vector<std::string> labels;
+  std::vector<std::string> values;
+  int current = 0;
+
+  auto find_idx = [](const std::vector<std::string> &vals, const std::string &cur) {
+    for (size_t i = 0; i < vals.size(); ++i) {
+      if (vals[i] == cur) return static_cast<int>(i);
+    }
+    return 0;
+  };
+
+  if (category == 0) {
+    title = newpipe::ui("Ordina per");
+    values = {"", "upload_date", "view_count", "rating"};
+    labels = {
+        newpipe::ui("Rilevanza"),
+        newpipe::ui("Data caricamento"),
+        newpipe::ui("Visualizzazioni"),
+        newpipe::ui("Valutazione"),
+    };
+    current = find_idx(values, filters_.sort_by);
+  } else if (category == 1) {
+    title = newpipe::ui("Data");
+    values = {"", "hour", "today", "week", "month", "year"};
+    labels = {
+        newpipe::ui("Qualsiasi"),
+        newpipe::ui("Ultima ora"),
+        newpipe::ui("Oggi"),
+        newpipe::ui("Settimana"),
+        newpipe::ui("Mese"),
+        newpipe::ui("Anno"),
+    };
+    current = find_idx(values, filters_.upload_date);
+  } else if (category == 2) {
+    title = newpipe::ui("Durata");
+    values = {"", "short", "medium", "long"};
+    labels = {newpipe::ui("Qualsiasi"), "< 4 min", "4-20 min", "> 20 min"};
+    current = find_idx(values, filters_.duration);
+  } else {
+    title = newpipe::ui("Tipo");
+    values = {"", "video", "channel", "playlist", "live"};
+    labels = {
+        newpipe::ui("Tutti"),
+        newpipe::ui("Video"),
+        newpipe::tr("detail/channel_action"),
+        newpipe::ui("Playlist"),
+        newpipe::tr("settings/home_kiosk/options/live"),
+    };
+    current = find_idx(values, filters_.type);
+  }
+
+  auto *submenu = new brls::Dropdown(
+      title,
+      labels,
+      [](int) {},
+      current,
+      [this, life = life_, category, values](int choice) {
+        if (!life->alive || choice < 0 || choice >= static_cast<int>(values.size())) {
+          return;
+        }
+        const std::string chosen = values[static_cast<size_t>(choice)];
+        brls::sync([this, life, category, chosen]() {
+          if (!life->alive) return;
+          if (category == 0) filters_.sort_by = chosen;
+          else if (category == 1) filters_.upload_date = chosen;
+          else if (category == 2) filters_.duration = chosen;
+          else filters_.type = chosen;
+          cached_filters = filters_;
+          updateFilterBadge();
+          if (!lastQuery_.empty()) {
+            doSearch(lastQuery_);
+          }
+        });
+      });
+  brls::Application::pushActivity(new brls::Activity(submenu));
 }
 
 void SearchTab::openSuggestionsPicker(const std::string &prefix) {
@@ -139,6 +318,7 @@ void SearchTab::doSearch(const std::string &query) {
   newpipe::restore_video_focus = false;
   lastQuery_ = query;
   cached_query = query;
+  cached_filters = filters_;
   continuationToken_.clear();
   cached_continuation.clear();
   loadingMore_ = false;
@@ -179,11 +359,14 @@ void SearchTab::doSearch(const std::string &query) {
   }
 
   const uint64_t current_epoch = newpipe::ui_cache_epoch.load();
+  const newpipe::SearchFilters active_filters = filters_;
   newpipe::ui_job(
       life_,
-      [query]() {
+      [query, active_filters]() {
         newpipe::YouTubeCatalogService service;
-        auto results = service.search(query);
+        auto results = active_filters.empty()
+                           ? service.search(query)
+                           : service.search(query, active_filters);
         return std::make_pair(std::move(results), service.error_message());
       },
       [this, query, current_epoch](auto result, const std::string &exception) {

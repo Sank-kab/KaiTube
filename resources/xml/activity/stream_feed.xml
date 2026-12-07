@@ -8,7 +8,7 @@
         paddingTop="24"
         paddingLeft="32"
         paddingRight="32"
-        backgroundColor="#0A0F1A">
+        backgroundColor="@theme/color/newpipe_bg">
 
         <brls:Box
             width="auto"
@@ -19,14 +19,14 @@
             paddingBottom="12"
             marginBottom="14"
             lineBottom="1"
-            lineColor="#1C263B">
+            lineColor="@theme/color/newpipe_line">
             <brls:Label
                 id="feed/status"
                 width="auto"
                 height="auto"
                 text="@i18n/app/home"
                 fontSize="28"
-                textColor="#F5F7FC" />
+                textColor="@theme/color/newpipe_text" />
 
             <brls:Label
                 id="feed/subtitle"
@@ -34,7 +34,7 @@
                 height="auto"
                 text="@i18n/feed/subtitle"
                 fontSize="14"
-                textColor="#8A9BB8" />
+                textColor="@theme/color/newpipe_text_subtle" />
         </brls:Box>
 
         <brls:ScrollingFrame scrollingBehavior="centered"

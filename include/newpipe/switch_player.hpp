@@ -15,7 +15,11 @@ struct PlaybackRequest {
     std::string referer;
     std::string http_header_fields;
     std::vector<SponsorSegment> sponsor_segments;
+    std::string next_video_title;
+    std::string next_video_thumbnail_url;
+    std::string next_video_thumbnail_jpeg;
     bool* ended_naturally = nullptr;
+    bool* autoplay_cancelled = nullptr;
 };
 
 bool run_switch_player(

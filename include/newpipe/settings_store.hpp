@@ -24,6 +24,11 @@ struct AppSettings {
     bool sponsorblock_enabled = true;
     bool autoplay_enabled = false;
     bool debug_logging = false;
+    std::string theme_mode = "dark";
+    std::string accent_color = "coral";
+    int subtitle_size = 1;
+    int subtitle_bg_opacity = 2;
+    bool check_updates_enabled = true;
 };
 
 std::string default_settings_store_path();
@@ -48,6 +53,11 @@ public:
     bool update_sponsorblock_enabled(bool enabled, std::string* error_message = nullptr);
     bool update_autoplay_enabled(bool enabled, std::string* error_message = nullptr);
     bool update_debug_logging(bool enabled, std::string* error_message = nullptr);
+    bool update_theme_mode(const std::string& theme_mode, std::string* error_message = nullptr);
+    bool update_accent_color(const std::string& accent_color, std::string* error_message = nullptr);
+    bool update_subtitle_size(int subtitle_size, std::string* error_message = nullptr);
+    bool update_subtitle_bg_opacity(int subtitle_bg_opacity, std::string* error_message = nullptr);
+    bool update_check_updates_enabled(bool enabled, std::string* error_message = nullptr);
     bool reset(std::string* error_message = nullptr);
 
 private:

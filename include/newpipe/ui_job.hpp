@@ -17,13 +17,13 @@ void ui_job(std::shared_ptr<UiLifetime> life, Work work, Done done) {
   unsigned generation = ++life->generation;
   brls::async([life, generation, work = std::move(work),
                done = std::move(done)]() mutable {
+    struct ThreadHttpCleanup {
+      ~ThreadHttpCleanup() { cleanup_thread_http_client(); }
+    } http_cleanup_guard;
     HttpCancelScope cancellation(&ui_requests_cancel);
-    if (ui_requests_cancel.load()) {
-      cleanup_thread_http_client();
+    if (ui_requests_cancel.load() || !life->alive) {
       return;
     }
-    if (!life->alive)
-      return;
     using Value = std::invoke_result_t<Work>;
     Value value{};
     std::string error;
@@ -36,12 +36,9 @@ void ui_job(std::shared_ptr<UiLifetime> life, Work work, Done done) {
     } catch (...) {
       error = newpipe::ui("Caricamento non riuscito");
     }
-    if (ui_requests_cancel.load()) {
-      cleanup_thread_http_client();
+    if (ui_requests_cancel.load() || !life->alive) {
       return;
     }
-    if (!life->alive)
-      return;
     brls::sync([life, generation, value = std::move(value), error,
                 done = std::move(done)]() mutable {
       if (life->alive && !ui_requests_cancel.load() && life->generation == generation)

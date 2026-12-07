@@ -59,8 +59,8 @@ def cstr(data: bytes) -> str:
 
 assert cstr(nacp[:512]) == "KaiTube", "Unexpected hbmenu title"
 assert cstr(nacp[512:768]) == "Sank-kab", "Unexpected hbmenu author"
-assert cstr(nacp[0x3060:0x3070]) == "1.0.1", f"Unexpected hbmenu version: {cstr(nacp[0x3060:0x3070])!r}"
-print("NRO presentation checked: KaiTube / Sank-kab / 1.0.1 and matching icon.")
+assert cstr(nacp[0x3060:0x3070]) == "1.1.0", f"Unexpected hbmenu version: {cstr(nacp[0x3060:0x3070])!r}"
+print("NRO presentation checked: KaiTube / Sank-kab / 1.1.0 and matching icon.")
 
 # Ensure zero hardcoded Google/YouTube OAuth client secrets or client IDs in the NRO.
 for pattern_label, pattern in (

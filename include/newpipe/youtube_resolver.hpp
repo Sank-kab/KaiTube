@@ -8,6 +8,7 @@
 #include "newpipe/http_client.hpp"
 #include "newpipe/throttling_decrypter.hpp"
 #include "newpipe/captions.hpp"
+#include "newpipe/models.hpp"
 
 namespace newpipe {
 
@@ -25,8 +26,37 @@ enum class PlaybackQualityMode {
 // operation mode (docked -> 2160p, handheld -> 1080p); on host it targets 2160p.
 int preferred_height_for_quality(PlaybackQualityMode mode);
 
+struct AudioTrackOption {
+    std::string id;
+    std::string language_code;
+    std::string label;
+    bool is_default = false;
+    bool is_original = false;
+};
+
+struct StoryboardSpec {
+    std::string url_template;
+    int tile_width = 0;
+    int tile_height = 0;
+    int cols = 0;
+    int rows = 0;
+    int tile_count = 0;
+    double interval_ms = 0.0;
+    std::string sigh;
+
+    bool valid() const;
+    std::string sheet_url(int sheet_index) const;
+};
+
+std::vector<ChapterMarker> parse_chapters_from_description(const std::string& description);
+std::optional<StoryboardSpec> parse_storyboard_spec(const std::string& spec);
+
 struct ResolvedPlayback {
     std::vector<CaptionTrack> captions;
+    std::vector<ChapterMarker> chapters;
+    std::vector<AudioTrackOption> available_audio_tracks;
+    std::string selected_audio_track_id;
+    std::optional<StoryboardSpec> storyboard;
     std::string stream_url;
     std::string referer;
     std::string http_header_fields;
@@ -67,6 +97,9 @@ public:
 
     ThrottlingDecrypter& throttle_decrypter() { return throttle_decrypter_; }
     void set_quality_override(std::optional<PlaybackQualityMode> mode) { quality_override_ = mode; }
+    void set_audio_track_override(std::optional<std::string> track_id) {
+        audio_track_override_ = std::move(track_id);
+    }
     void apply_throttle_transform(ResolvedPlayback& playback);
 
 private:
@@ -79,6 +112,7 @@ private:
     HttpClient* client_ = nullptr;
     ThrottlingDecrypter throttle_decrypter_;
     std::optional<PlaybackQualityMode> quality_override_;
+    std::optional<std::string> audio_track_override_;
     std::vector<CaptionTrack> caption_tracks_;
 };
 

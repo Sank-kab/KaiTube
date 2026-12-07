@@ -1,0 +1,43 @@
+name: Build Switch 2 NRO
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-nro:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Switch 2 SDK + FFmpeg image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: scripts/Dockerfile.native
+          tags: kaitube-native-sdk:1.1.0
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and verify KaiTube-1.1.0.nro
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/work" -w /work \
+            kaitube-native-sdk:1.1.0 bash scripts/build-app.sh
+
+      - name: Upload NRO and SHA256SUMS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KaiTube-1.1.0-nro
+          path: |
+            output/KaiTube-1.1.0.nro
+            output/SHA256SUMS
+          if-no-files-found: error

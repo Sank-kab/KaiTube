@@ -11,6 +11,8 @@
 
 namespace newpipe {
 
+std::string encode_search_filter_params(const SearchFilters& filters);
+
 class YouTubeCatalogService final : public CatalogService {
 public:
     explicit YouTubeCatalogService(HttpClient* client = nullptr, AuthStore* auth_store = nullptr);
@@ -55,7 +57,26 @@ public:
     std::vector<SponsorSegment> fetch_sponsor_segments(const std::string& video_id) const;
     std::optional<CommentPage> get_comments(const StreamItem& item) const;
     SearchResults search(const std::string& query) const override;
+    SearchResults search(const std::string& query, const SearchFilters& filters) const;
     std::optional<StreamDetail> get_stream_detail(const std::string& url) const override;
+
+    bool set_video_like(
+        const std::string& video_id,
+        bool liked,
+        std::string* error_message = nullptr) const;
+    bool set_channel_subscribed(
+        const std::string& channel_id,
+        bool subscribed,
+        std::string* error_message = nullptr) const;
+    bool add_to_watch_later(
+        const std::string& video_id,
+        std::string* error_message = nullptr) const;
+    bool send_feedback(
+        const std::string& feedback_token,
+        std::string* error_message = nullptr) const;
+
+    std::string fetch_live_chat_continuation(const std::string& video_id) const;
+    std::optional<LiveChatBatch> fetch_live_chat(const std::string& continuation) const;
 
 private:
     std::optional<HomeFeed> fetch_home_feed(
@@ -90,7 +111,8 @@ private:
     SearchResults fetch_search_results(
         const std::string& query,
         size_t limit,
-        bool allow_short_videos) const;
+        bool allow_short_videos,
+        const SearchFilters& filters = {}) const;
     void cache_stream_details(const std::vector<StreamItem>& items) const;
     void cache_stream_detail(const StreamDetail& detail) const;
     void invalidate_auth_caches();

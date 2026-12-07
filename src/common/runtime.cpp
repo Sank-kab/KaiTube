@@ -41,6 +41,16 @@ void set_autoplay_queue(std::vector<StreamItem> items, size_t next_index) {
     g_autoplay_index = next_index;
 }
 
+std::optional<StreamItem> peek_next_autoplay_item() {
+    std::lock_guard<std::mutex> lock(g_runtime_mutex);
+    for (size_t i = g_autoplay_index; i < g_autoplay_queue.size(); ++i) {
+        if (!g_autoplay_queue[i].url.empty()) {
+            return g_autoplay_queue[i];
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<StreamItem> take_next_autoplay_item() {
     std::lock_guard<std::mutex> lock(g_runtime_mutex);
     while (g_autoplay_index < g_autoplay_queue.size()) {

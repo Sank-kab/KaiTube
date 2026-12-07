@@ -46,7 +46,7 @@ timeout 12 build/host/native_player_test "$fixture/muxed.mp4" 1 0
 timeout 12 build/host/native_player_test "$fixture/muxed.mp4" 1.5 1
 timeout 12 build/host/native_player_test "$fixture/video.mp4" 0.75 0 "$fixture/audio.m4a"
 timeout 12 build/host/native_player_test "url:$fixture/local.m3u8" 1 0
-timeout 30 build/host/player_controls_100_test "$fixture/muxed.mp4" "$fixture/live.ts"
+timeout 45 build/host/player_controls_100_test "$fixture/muxed.mp4" "$fixture/live.ts"
 timeout 12 build/host/loading_cancel_test
 timeout 12 build/host/resume_prepare_test "$fixture/muxed.mp4"
 timeout 20 build/host/audio_speed_test

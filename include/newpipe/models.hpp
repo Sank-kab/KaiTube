@@ -22,6 +22,8 @@ struct StreamItem {
     std::string duration_text;
     std::string view_count_text;
     std::string published_text;
+    std::string feedback_not_interested_token;
+    std::string feedback_dont_recommend_token;
     bool is_live = false;
 };
 
@@ -40,6 +42,35 @@ struct SponsorSegment {
     double start = 0.0;
     double end = 0.0;
     std::string category;
+};
+
+struct ChapterMarker {
+    std::string title;
+    double start_seconds = 0.0;
+};
+
+struct SearchFilters {
+    std::string sort_by;
+    std::string upload_date;
+    std::string duration;
+    std::string type;
+
+    bool empty() const {
+        return sort_by.empty() && upload_date.empty() && duration.empty() && type.empty();
+    }
+};
+
+struct LiveChatMessage {
+    std::string author;
+    std::string text;
+    bool is_owner = false;
+    bool is_moderator = false;
+};
+
+struct LiveChatBatch {
+    std::vector<LiveChatMessage> messages;
+    std::string next_continuation;
+    int poll_interval_ms = 3000;
 };
 
 struct PlaylistSummary {
@@ -65,7 +96,11 @@ struct SearchResults {
 struct StreamDetail {
     StreamItem item;
     std::string description;
+    std::string channel_id;
     std::string channel_subscriber_count_text;
+    bool is_liked = false;
+    bool is_subscribed = false;
+    std::vector<ChapterMarker> chapters;
     std::vector<StreamItem> related_items;
     std::optional<std::string> playback_url;
 };

@@ -29,7 +29,7 @@
     "none": "Nenhum",
     "refresh": "Atualizar",
     "service_init_failed": "Falha ao iniciar o serviço: {}",
-    "count_with_title": "{} • {} itens"
+    "count_with_title": "{} | {} itens"
   },
   "home": {
     "category_action": "Categoria",
@@ -42,8 +42,8 @@
     "ime_title": "Introduzir pesquisa",
     "ime_subtitle": "Vídeo ou canal",
     "prompt": "Premir X para pesquisar",
-    "no_results": "Sem resultados para «{}»",
-    "results_count": "«{}» • {} resultados"
+    "no_results": "Sem resultados para \"{}\"",
+    "results_count": "\"{}\" | {} resultados"
   },
   "subscriptions": {
     "session_action": "Conta",
@@ -51,7 +51,7 @@
     "feed_load_failed": "Não foi possível carregar as inscrições",
     "current_source": "Origem atual:\n{}",
     "session_prefix": "Conta: {}",
-    "controls": "A Reproduzir • Y Info • X Atualizar • R Conta",
+    "controls": "A Reproduzir | Y Info | X Atualizar | R Conta",
     "signed_out_title": "Início de sessão necessário",
     "session_dialog": {
       "load_file": "Carregar ficheiro",
@@ -80,7 +80,7 @@
     "history": "Histórico local",
     "favorites_empty": "Sem favoritos. L: histórico, R: limpar esta secção.",
     "history_empty": "Os vídeos reproduzidos aparecem aqui. L: favoritos, R: limpar histórico.",
-    "controls": "A Reproduzir • X Atualizar • L Secção • R Limpar • Y Listas",
+    "controls": "A Reproduzir | X Atualizar | L Secção | R Limpar | Y Listas",
     "clear_failed": "Falha ao limpar",
     "favorites_cleared": "Favoritos eliminados",
     "history_cleared": "Histórico eliminado"
@@ -195,11 +195,11 @@
     "default_title": "Detalhes do vídeo",
     "no_description": "Sem descrição disponível.",
     "status_play": "A Reproduzir",
-    "status_channel": " • X Canal",
-    "status_related": " • Y Relacionados",
-    "status_more": " • L Mais",
-    "status_comments": " • L Comentários",
-    "status_favorite": " • R Favorito",
+    "status_channel": " | X Canal",
+    "status_related": " | Y Relacionados",
+    "status_more": " | L Mais",
+    "status_comments": " | L Comentários",
+    "status_favorite": " | R Favorito",
     "playback_url_failed": "Não foi possível obter o endereço do vídeo",
     "channel_load_failed": "Não foi possível carregar o canal",
     "related_load_failed": "Não foi possível carregar vídeos relacionados",
@@ -213,7 +213,7 @@
     "favorite_removed": "Removido dos favoritos"
   },
   "feed": {
-    "subtitle": "A Reproduzir • Y Detalhes • B Voltar"
+    "subtitle": "A Reproduzir | Y Detalhes | B Voltar"
   },
   "comments": {
     "title": "Comentários",
@@ -230,7 +230,7 @@
       "playing": "A REPRODUZIR",
       "volume": "VOL"
     },
-    "osd_controls": "A Pausa • B Voltar • X Opções • Y Barra • L/R 10s",
+    "osd_controls": "A Pausa | B Voltar | X Opções | Y Barra | L/R 10s",
     "osd": {
       "auto": "CONTROLOS AUTOMÁTICOS",
       "locked": "CONTROLOS VISÍVEIS",
@@ -244,7 +244,7 @@
       "seek_buffer_limit": "CARREGADO ATÉ {}"
     },
     "loading": {
-      "preparing_playback": "A preparar vídeo • B Voltar",
+      "preparing_playback": "A preparar vídeo | B Voltar",
       "opening_media_stream": "A abrir fluxo",
       "waiting_for_mpv_load": "A preparar leitor",
       "opening_direct_media": "A abrir vídeo direto",

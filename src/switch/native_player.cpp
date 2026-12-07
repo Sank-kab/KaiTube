@@ -43,6 +43,9 @@ namespace {
 using Wall = std::chrono::steady_clock;
 using Packet = std::shared_ptr<AVPacket>;
 using Frame = std::shared_ptr<AVFrame>;
+struct ThreadHttpCleanupGuard {
+  ~ThreadHttpCleanupGuard() { newpipe::cleanup_thread_http_client(); }
+};
 static Packet packet_new() {
   return Packet(av_packet_alloc(), [](AVPacket *p) { av_packet_free(&p); });
 }
@@ -612,6 +615,63 @@ class Player {
   bool sponsorblock_enabled_ = false;
   bool sponsor_polled_ = false;
   std::vector<bool> skipped_segments_;
+  bool loop_enabled_ = false;
+  bool screen_off_ = false;
+  Wall::time_point screen_off_hint_until_{}, last_screen_off_present_{};
+  bool live_chat_enabled_ = false;
+  std::atomic_bool chat_stop_{false};
+  std::thread chat_thread_;
+  std::mutex chat_mutex_;
+  std::deque<LiveChatMessage> chat_messages_;
+  std::string chat_status_;
+  struct CachedChatLine {
+    std::string author_text;
+    int author_x = 0, author_w = 0, author_px = 0, author_dy = 0;
+    SDL_Color author_col{};
+    std::string body_text;
+    int body_x = 0, body_w = 0, body_px = 0, body_dy = 0;
+  };
+  std::atomic<uint64_t> live_chat_version_{0};
+  uint64_t rendered_chat_version_ = 0;
+  int rendered_chat_w_ = 0, rendered_chat_h_ = 0;
+  bool rendered_chat_controls_ = false;
+  std::string rendered_chat_header_;
+  int rendered_chat_header_px_ = 0, rendered_chat_header_dy_ = 0;
+  std::string rendered_chat_status_;
+  int rendered_chat_status_px_ = 0, rendered_chat_status_dy_ = 0;
+  std::vector<CachedChatLine> rendered_chat_lines_;
+  int subtitle_size_ = 1;
+  int subtitle_bg_opacity_ = 2;
+  SDL_Color accent_rgb_{255, 82, 107, 255};
+  // Storyboard async sheet fetcher + bounded 4-sheet LRU texture cache.
+  struct StoryboardSheet {
+    int index = -1;
+    SDL_Texture *texture = nullptr;
+    int w = 0, h = 0;
+  };
+  struct PendingStoryboardRgba {
+    int index = -1;
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+  };
+  std::deque<StoryboardSheet> storyboard_sheets_;
+  std::thread storyboard_thread_;
+  std::mutex storyboard_mutex_;
+  std::condition_variable storyboard_cv_;
+  bool storyboard_stop_ = false;
+  int storyboard_requested_ = -1;
+  int storyboard_inflight_ = -1;
+  int storyboard_failed_ = -1;
+  std::optional<PendingStoryboardRgba> storyboard_pending_;
+  struct PendingNextThumb {
+    std::vector<uint8_t> rgba;
+    int w = 0, h = 0;
+  };
+  SDL_Texture *next_thumbnail_ = nullptr;
+  std::thread next_thumb_thread_;
+  std::mutex next_thumb_mutex_;
+  std::optional<PendingNextThumb> next_thumb_pending_;
+  bool next_thumb_started_ = false;
   float volume_ = 1;
   bool menu_ = false;
   std::atomic<int> decoder_mode_{0};
@@ -620,6 +680,18 @@ class Player {
   Uint32 texture_format_ = 0;
   int menu_row_ = 0, quality_choice_ = 0, initial_quality_choice_ = 0,
       speed_choice_ = 2, caption_choice_ = -1;
+  int audio_track_choice_ = 0, initial_audio_track_choice_ = 0;
+  enum class MenuRowKind {
+    Quality,
+    Speed,
+    Captions,
+    AudioTrack,
+    SponsorBlock,
+    Loop,
+    ScreenOff,
+    LiveChat,
+  };
+  std::vector<MenuRowKind> menu_rows_;
   std::thread caption_thread_;
   std::mutex caption_job_mutex_;
   std::condition_variable caption_job_cv_;
@@ -630,7 +702,6 @@ class Player {
   std::vector<int> qualities_{0, 360, 720, 1080, 1440, 2160};
   inline static constexpr double speeds_[7] = {0.5, 0.75, 1, 1.25,
                                                1.5, 1.75, 2};
-  static constexpr int kMenuRows = 4;
   std::string notice_;
   uint64_t frames_ = 0, dropped_ = 0;
   bool first_audio_ = false, audio_tail_ = false;
@@ -1296,11 +1367,11 @@ class Player {
     }
     logf("player3: live speed -> %.2fx", new_speed);
   }
-  void restart(double time, int quality = -1) {
+  void restart(double time, int quality = -1, bool force_restart = false) {
     double target = std::max(0.0, time);
     if (duration_ > 0)
       target = std::min(target, std::max(0.0, duration_ - 0.1));
-    if (quality < 0 && source_.buffered_ratio && duration_ > 0) {
+    if (!force_restart && quality < 0 && source_.buffered_ratio && duration_ > 0) {
       double limit = source_.buffered_ratio() * duration_;
       if (limit < duration_ - 0.1 && target > std::max(0.0, limit - 1)) {
         show_notice(newpipe::ui("Posizione non ancora nel buffer"), 3);
@@ -1308,7 +1379,7 @@ class Player {
         return;
       }
     }
-    if (quality < 0) {
+    if (!force_restart && quality < 0) {
       pending_seek_ = target;
       scrubbing_ = false;
       dragging_seek_ = false;
@@ -1319,6 +1390,333 @@ class Player {
     state_.requested_height = quality;
     restarting_ = true;
     quit_ = true;
+  }
+  static SDL_Color accent_for_name(const std::string &name) {
+    if (name == "blue")
+      return {66, 165, 245, 255};
+    if (name == "emerald")
+      return {46, 204, 113, 255};
+    if (name == "amber")
+      return {255, 179, 0, 255};
+    if (name == "violet")
+      return {171, 71, 188, 255};
+    return {255, 82, 107, 255};
+  }
+  static bool storyboard_is_valid(const StoryboardSpec &s) {
+    return !s.url_template.empty() && s.tile_width > 0 && s.tile_height > 0 &&
+           s.cols > 0 && s.rows > 0 && s.tile_count > 0 && s.interval_ms > 0.0;
+  }
+  static std::string storyboard_sheet_url_local(const StoryboardSpec &s,
+                                                int sheet_index) {
+    std::string url = s.url_template;
+    const std::string idx = std::to_string(std::max(0, sheet_index));
+    size_t pos = url.find("$M");
+    while (pos != std::string::npos) {
+      url.replace(pos, 2, idx);
+      pos = url.find("$M", pos + idx.size());
+    }
+    if (!s.sigh.empty() && url.find("sigh=") == std::string::npos) {
+      url += (url.find('?') == std::string::npos ? "?sigh=" : "&sigh=") + s.sigh;
+    }
+    return url;
+  }
+  int chapter_index_at(double t) const {
+    int best = -1;
+    for (size_t i = 0; i < source_.chapters.size(); ++i) {
+      if (source_.chapters[i].start_seconds <= t + 0.5)
+        best = static_cast<int>(i);
+      else
+        break;
+    }
+    return best;
+  }
+  void jump_scrub_chapter(int direction) {
+    if (source_.chapters.empty() || duration_ <= 0 || direction == 0)
+      return;
+    const int cur = chapter_index_at(seek_preview_);
+    int target_idx = cur;
+    if (direction > 0) {
+      target_idx = std::min(static_cast<int>(source_.chapters.size()) - 1,
+                            cur + 1);
+    } else {
+      if (cur >= 0 &&
+          seek_preview_ - source_.chapters[static_cast<size_t>(cur)].start_seconds >
+              2.5) {
+        target_idx = cur;
+      } else {
+        target_idx = std::max(0, cur - 1);
+      }
+    }
+    if (target_idx >= 0 &&
+        target_idx < static_cast<int>(source_.chapters.size())) {
+      seek_preview_ = std::clamp(
+          source_.chapters[static_cast<size_t>(target_idx)].start_seconds, 0.0,
+          std::max(0.0, duration_ - 0.1));
+    }
+  }
+  bool up_next_visible() const {
+    if (!started_ || paused_ || menu_ || scrubbing_ || screen_off_ ||
+        loop_enabled_ || state_.autoplay_cancelled ||
+        source_.next_video_title.empty() || duration_ <= 1.5)
+      return false;
+    const double window = std::min(8.0, duration_ * 0.5);
+    const double rem = duration_ - position_;
+    return rem >= 0.0 && rem <= window;
+  }
+  void init_next_thumbnail() {
+    if (next_thumbnail_ || !text_ || source_.next_video_title.empty() ||
+        source_.next_video_thumbnail_jpeg.empty())
+      return;
+    std::vector<uint8_t> rgba;
+    int tw = 0, th = 0;
+    if (NativeText::decode_image_rgba(source_.next_video_thumbnail_jpeg, rgba,
+                                      tw, th)) {
+      next_thumbnail_ = text_->texture_from_rgba(rgba.data(), tw, th);
+      if (next_thumbnail_)
+        next_thumb_started_ = true;
+    }
+  }
+  void start_next_thumbnail_fetch_if_needed() {
+    if (next_thumb_started_ || next_thumbnail_ || source_.is_live ||
+        source_.next_video_title.empty() ||
+        source_.next_video_thumbnail_url.empty())
+      return;
+    next_thumb_started_ = true;
+    const std::string url = source_.next_video_thumbnail_url;
+    next_thumb_thread_ = std::thread([this, url] {
+      ThreadHttpCleanupGuard http_cleanup;
+      HttpCancelScope cancel_scope(&stop_);
+      try {
+        HttpsHttpClient client;
+        auto body = client.get(url);
+        if (!body || body->empty() || stop_.load())
+          return;
+        std::vector<uint8_t> rgba;
+        int tw = 0, th = 0;
+        if (NativeText::decode_image_rgba(*body, rgba, tw, th) &&
+            !stop_.load()) {
+          std::lock_guard<std::mutex> lock(next_thumb_mutex_);
+          next_thumb_pending_ = PendingNextThumb{std::move(rgba), tw, th};
+        }
+      } catch (...) {
+      }
+    });
+  }
+  void pump_next_thumb_upload() {
+    std::optional<PendingNextThumb> ready;
+    {
+      std::lock_guard<std::mutex> lock(next_thumb_mutex_);
+      if (next_thumb_pending_.has_value()) {
+        ready = std::move(next_thumb_pending_);
+        next_thumb_pending_.reset();
+      }
+    }
+    if (!ready.has_value() || !text_)
+      return;
+    SDL_Texture *tex =
+        text_->texture_from_rgba(ready->rgba.data(), ready->w, ready->h);
+    if (!tex)
+      return;
+    if (next_thumbnail_)
+      SDL_DestroyTexture(next_thumbnail_);
+    next_thumbnail_ = tex;
+  }
+  void stop_next_thumb_worker() {
+    if (next_thumb_thread_.joinable())
+      next_thumb_thread_.join();
+  }
+  void request_storyboard_sheet(int sheet_idx) {
+    if (!source_.storyboard.has_value() ||
+        !storyboard_is_valid(*source_.storyboard) || sheet_idx < 0)
+      return;
+    for (const auto &s : storyboard_sheets_) {
+      if (s.index == sheet_idx)
+        return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(storyboard_mutex_);
+      if (storyboard_inflight_ == sheet_idx || storyboard_failed_ == sheet_idx ||
+          storyboard_requested_ == sheet_idx)
+        return;
+      storyboard_requested_ = sheet_idx;
+    }
+    if (!storyboard_thread_.joinable()) {
+      const StoryboardSpec spec = *source_.storyboard;
+      storyboard_thread_ = std::thread([this, spec] {
+        ThreadHttpCleanupGuard http_cleanup;
+        HttpCancelScope cancel_scope(&stop_);
+        HttpsHttpClient client;
+        for (;;) {
+          int idx = -1;
+          {
+            std::unique_lock<std::mutex> lock(storyboard_mutex_);
+            if (!storyboard_cv_.wait_for(
+                    lock, std::chrono::seconds(15), [this] {
+                      return storyboard_stop_ || storyboard_requested_ >= 0;
+                    })) {
+              lock.unlock();
+              newpipe::cleanup_thread_http_client();
+              continue;
+            }
+            if (storyboard_stop_)
+              return;
+            idx = storyboard_requested_;
+            storyboard_requested_ = -1;
+            storyboard_inflight_ = idx;
+          }
+          const std::string url = storyboard_sheet_url_local(spec, idx);
+          std::vector<uint8_t> rgba;
+          int sw = 0, sh = 0;
+          bool ok = false;
+          try {
+            auto body = client.get(url);
+            if (body && !body->empty()) {
+              ok = NativeText::decode_image_rgba(*body, rgba, sw, sh);
+            }
+          } catch (...) {
+          }
+          std::lock_guard<std::mutex> lock(storyboard_mutex_);
+          storyboard_inflight_ = -1;
+          if (ok) {
+            PendingStoryboardRgba p;
+            p.index = idx;
+            p.rgba = std::move(rgba);
+            p.w = sw;
+            p.h = sh;
+            storyboard_pending_ = std::move(p);
+          } else {
+            storyboard_failed_ = idx;
+          }
+        }
+      });
+    }
+    storyboard_cv_.notify_one();
+  }
+  void pump_storyboard_upload() {
+    std::optional<PendingStoryboardRgba> ready;
+    {
+      std::lock_guard<std::mutex> lock(storyboard_mutex_);
+      if (storyboard_pending_.has_value()) {
+        ready = std::move(storyboard_pending_);
+        storyboard_pending_.reset();
+      }
+    }
+    if (!ready.has_value() || !text_)
+      return;
+    SDL_Texture *tex =
+        text_->texture_from_rgba(ready->rgba.data(), ready->w, ready->h);
+    if (!tex)
+      return;
+    for (auto it = storyboard_sheets_.begin(); it != storyboard_sheets_.end();
+         ++it) {
+      if (it->index == ready->index) {
+        if (it->texture)
+          SDL_DestroyTexture(it->texture);
+        storyboard_sheets_.erase(it);
+        break;
+      }
+    }
+    while (storyboard_sheets_.size() >= 4) {
+      if (storyboard_sheets_.front().texture)
+        SDL_DestroyTexture(storyboard_sheets_.front().texture);
+      storyboard_sheets_.pop_front();
+    }
+    storyboard_sheets_.push_back({ready->index, tex, ready->w, ready->h});
+  }
+  void stop_storyboard_worker() {
+    {
+      std::lock_guard<std::mutex> lock(storyboard_mutex_);
+      storyboard_stop_ = true;
+    }
+    storyboard_cv_.notify_all();
+    if (storyboard_thread_.joinable())
+      storyboard_thread_.join();
+  }
+  void start_live_chat() {
+    stop_live_chat();
+    live_chat_enabled_ = true;
+    state_.live_chat_enabled = true;
+    rendered_chat_version_ = 0;
+    rendered_chat_lines_.clear();
+    rendered_chat_status_.clear();
+    {
+      std::lock_guard<std::mutex> lock(chat_mutex_);
+      chat_messages_.clear();
+      chat_status_ = newpipe::ui("Connessione alla chat...");
+    }
+    live_chat_version_.fetch_add(1, std::memory_order_release);
+    if (!source_.fetch_live_chat_init || !source_.fetch_live_chat_batch) {
+      {
+        std::lock_guard<std::mutex> lock(chat_mutex_);
+        chat_status_ = newpipe::ui("Chat non disponibile");
+      }
+      live_chat_version_.fetch_add(1, std::memory_order_release);
+      return;
+    }
+    chat_stop_.store(false);
+    chat_thread_ = std::thread([this] {
+      ThreadHttpCleanupGuard http_cleanup;
+      HttpCancelScope cancel_scope(&chat_stop_);
+      std::string cont;
+      try {
+        cont = source_.fetch_live_chat_init();
+      } catch (...) {
+      }
+      if (cont.empty() || chat_stop_.load() || stop_.load()) {
+        {
+          std::lock_guard<std::mutex> lock(chat_mutex_);
+          chat_status_ = newpipe::ui("Chat non disponibile");
+        }
+        live_chat_version_.fetch_add(1, std::memory_order_release);
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lock(chat_mutex_);
+        chat_status_.clear();
+      }
+      live_chat_version_.fetch_add(1, std::memory_order_release);
+      while (!chat_stop_.load() && !stop_.load() && !cont.empty()) {
+        std::optional<LiveChatBatch> batch;
+        try {
+          batch = source_.fetch_live_chat_batch(cont);
+        } catch (...) {
+        }
+        int sleep_ms = 3000;
+        if (batch.has_value()) {
+          if (!batch->messages.empty()) {
+            {
+              std::lock_guard<std::mutex> lock(chat_mutex_);
+              for (auto &msg : batch->messages) {
+                chat_messages_.push_back(std::move(msg));
+                while (chat_messages_.size() > 40)
+                  chat_messages_.pop_front();
+              }
+            }
+            live_chat_version_.fetch_add(1, std::memory_order_release);
+          }
+          cont = batch->next_continuation;
+          sleep_ms = std::clamp(batch->poll_interval_ms, 2500, 10000);
+        } else {
+          sleep_ms = 5000;
+        }
+        for (int waited = 0;
+             waited < sleep_ms && !chat_stop_.load() && !stop_.load();
+             waited += 100) {
+          SDL_Delay(100);
+        }
+      }
+    });
+  }
+  void stop_live_chat(bool clear_state = true) {
+    chat_stop_.store(true);
+    if (chat_thread_.joinable())
+      chat_thread_.join();
+    live_chat_enabled_ = false;
+    rendered_chat_version_ = 0;
+    rendered_chat_lines_.clear();
+    rendered_chat_status_.clear();
+    if (clear_state)
+      state_.live_chat_enabled = false;
   }
   void caption(int index) {
     state_.caption_index = index;
@@ -1338,6 +1736,7 @@ class Player {
     }
     if (!caption_thread_.joinable())
       caption_thread_ = std::thread([this] {
+        ThreadHttpCleanupGuard http_cleanup;
         HttpCancelScope cancel_scope(&stop_);
         for (;;) {
           int index, generation;
@@ -1372,6 +1771,7 @@ class Player {
             error = newpipe::ui("Errore nel caricamento dei sottotitoli");
             log_line("captions: parse/request exception");
           }
+          newpipe::cleanup_thread_http_client();
           std::lock_guard<std::mutex> lock(state->mutex);
           if (state->generation == generation) {
             state->cues = std::move(cues);
@@ -1462,10 +1862,64 @@ class Player {
     const int h = qualities_[static_cast<size_t>(clamped)];
     return h >= 2160 ? "4K 2160p" : std::to_string(h) + "p";
   }
+  struct DrawerLayout {
+    int panel_x = 240, panel_w = 800;
+    int panel_y = 68, panel_h = 452;
+    int row_x = 260, row_w = 760, row_y0 = 126, row_h = 44, row_pitch = 50;
+    int left_x0 = 636, left_x1 = 696;
+    int right_x0 = 948, right_x1 = 1008;
+    int btn_y = 434, btn_h = 44;
+    int apply_x0 = 694, apply_x1 = 850;
+    int close_x0 = 864, close_x1 = 1020;
+    int footer_y = 484, footer_h = 32;
+  };
+  void rebuild_menu_rows() {
+    menu_rows_.clear();
+    menu_rows_.push_back(MenuRowKind::Quality);
+    menu_rows_.push_back(MenuRowKind::Speed);
+    menu_rows_.push_back(MenuRowKind::Captions);
+    if (source_.available_audio_tracks.size() > 1) {
+      menu_rows_.push_back(MenuRowKind::AudioTrack);
+    }
+    menu_rows_.push_back(MenuRowKind::SponsorBlock);
+    menu_rows_.push_back(MenuRowKind::Loop);
+    menu_rows_.push_back(MenuRowKind::ScreenOff);
+    if (source_.is_live) {
+      menu_rows_.push_back(MenuRowKind::LiveChat);
+    }
+  }
+  DrawerLayout drawer_layout() const {
+    const int n = std::max(1, static_cast<int>(menu_rows_.size()));
+    DrawerLayout d;
+    d.panel_h = 58 + n * d.row_pitch + 94;
+    d.panel_y = std::max(24, (588 - d.panel_h) / 2);
+    d.row_y0 = d.panel_y + 58;
+    d.btn_y = d.row_y0 + n * d.row_pitch + 8;
+    d.footer_y = d.btn_y + d.btn_h + 6;
+    return d;
+  }
+  int current_audio_track_index() const {
+    if (source_.available_audio_tracks.empty())
+      return 0;
+    if (!source_.selected_audio_track_id.empty()) {
+      for (size_t i = 0; i < source_.available_audio_tracks.size(); ++i) {
+        if (source_.available_audio_tracks[i].id ==
+            source_.selected_audio_track_id)
+          return static_cast<int>(i);
+      }
+    }
+    for (size_t i = 0; i < source_.available_audio_tracks.size(); ++i) {
+      if (source_.available_audio_tracks[i].is_default)
+        return static_cast<int>(i);
+    }
+    return 0;
+  }
   bool menu_needs_restart() const {
-    return quality_choice_ != initial_quality_choice_;
+    return quality_choice_ != initial_quality_choice_ ||
+           audio_track_choice_ != initial_audio_track_choice_;
   }
   void begin_options() {
+    rebuild_menu_rows();
     quality_choice_ = current_quality_index();
     initial_quality_choice_ = quality_choice_;
     speed_choice_ = 2;
@@ -1473,44 +1927,88 @@ class Player {
       if (std::abs(speeds_[i] - state_.speed) < .01)
         speed_choice_ = i;
     caption_choice_ = state_.caption_index;
-    menu_row_ = std::clamp(menu_row_, 0, kMenuRows - 1);
+    audio_track_choice_ = current_audio_track_index();
+    initial_audio_track_choice_ = audio_track_choice_;
+    const int n = std::max(1, static_cast<int>(menu_rows_.size()));
+    menu_row_ = std::clamp(menu_row_, 0, n - 1);
   }
   void step_menu_value(int direction) {
-    if (direction == 0)
+    if (direction == 0 || menu_rows_.empty())
       return;
     const int step = direction > 0 ? 1 : -1;
-    if (menu_row_ == 0) {
+    const int row_idx =
+        std::clamp(menu_row_, 0, static_cast<int>(menu_rows_.size()) - 1);
+    const MenuRowKind kind = menu_rows_[static_cast<size_t>(row_idx)];
+    if (kind == MenuRowKind::Quality) {
       const int n = static_cast<int>(qualities_.size());
       if (n > 0) {
         quality_choice_ = (quality_choice_ + step + n) % n;
       }
-    } else if (menu_row_ == 1) {
+    } else if (kind == MenuRowKind::Speed) {
       const int next = std::clamp(speed_choice_ + step, 0, 6);
       if (next != speed_choice_) {
         speed_choice_ = next;
         apply_live_speed(speeds_[speed_choice_]);
       }
-    } else if (menu_row_ == 2) {
+    } else if (kind == MenuRowKind::Captions) {
       const int total = static_cast<int>(source_.captions.size()) + 1;
       const int cur = caption_choice_ + 1;
       const int next = (cur + step + total) % total;
       caption_choice_ = next - 1;
       caption(caption_choice_);
-    } else if (menu_row_ == 3) {
+    } else if (kind == MenuRowKind::AudioTrack) {
+      const int n = static_cast<int>(source_.available_audio_tracks.size());
+      if (n > 0) {
+        audio_track_choice_ = (audio_track_choice_ + step + n) % n;
+      }
+    } else if (kind == MenuRowKind::SponsorBlock) {
       sponsorblock_enabled_ = !sponsorblock_enabled_;
+    } else if (kind == MenuRowKind::Loop) {
+      loop_enabled_ = !loop_enabled_;
+      state_.loop_enabled = loop_enabled_;
+    } else if (kind == MenuRowKind::ScreenOff) {
+      screen_off_ = !screen_off_;
+      if (screen_off_) {
+        menu_ = false;
+        scrubbing_ = false;
+        dragging_seek_ = false;
+        screen_off_hint_until_ = Wall::now() + std::chrono::seconds(2);
+        last_screen_off_present_ = Wall::time_point{};
+      }
+    } else if (kind == MenuRowKind::LiveChat) {
+      if (live_chat_enabled_) {
+        stop_live_chat();
+      } else {
+        start_live_chat();
+      }
     }
   }
   void apply_menu_and_close() {
     const bool quality_changed = quality_choice_ != initial_quality_choice_;
+    const bool audio_changed =
+        audio_track_choice_ != initial_audio_track_choice_ &&
+        audio_track_choice_ >= 0 &&
+        audio_track_choice_ <
+            static_cast<int>(source_.available_audio_tracks.size());
     menu_ = false;
-    if (quality_changed && !qualities_.empty()) {
-      const int clamped =
-          std::clamp(quality_choice_, 0, static_cast<int>(qualities_.size()) - 1);
-      restart(position_, qualities_[static_cast<size_t>(clamped)]);
+    if (audio_changed) {
+      state_.requested_audio_track_id =
+          source_.available_audio_tracks[static_cast<size_t>(audio_track_choice_)]
+              .id;
+    }
+    if (quality_changed || audio_changed) {
+      int q = -1;
+      if (quality_changed && !qualities_.empty()) {
+        const int clamped = std::clamp(
+            quality_choice_, 0, static_cast<int>(qualities_.size()) - 1);
+        q = qualities_[static_cast<size_t>(clamped)];
+      }
+      restart(position_, q, audio_changed);
     }
   }
   void cancel_menu() {
     quality_choice_ = initial_quality_choice_;
+    audio_track_choice_ = initial_audio_track_choice_;
     menu_ = false;
   }
   bool controls_visible() const {
@@ -1519,7 +2017,9 @@ class Player {
   bool pump() {
     check_operation_mode();
     const bool visible_before_input=controls_visible();
+    const bool up_next_was_visible = up_next_visible();
     bool toggle = false, back = false, options = false, timeline = false, exit_now = false;
+    bool play_next_now = false;
     int horizontal = 0, vertical = 0, seek_jump=0;
     bool activity=false;
     SDL_Event e;
@@ -1528,6 +2028,16 @@ class Player {
       if (e.type == SDL_QUIT) {
         quit_ = true;
         state_.user_quit = true;
+      }
+      if (screen_off_) {
+        if (e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN ||
+            e.type == SDL_KEYDOWN || e.type == SDL_CONTROLLERBUTTONDOWN) {
+          screen_off_ = false;
+          controls_hidden_ = false;
+          hud_until_ = Wall::now() + std::chrono::seconds(4);
+          return !quit_ && !stop_;
+        }
+        continue;
       }
       const bool controls_were_visible=controls_visible();
       bool press =
@@ -1552,32 +2062,56 @@ class Player {
                       ? e.motion.y / static_cast<float>(hh)
                       : e.button.y / static_cast<float>(hh);
         const float px=x*1280,py=y*720;
+        // Handle "Up Next" card touch buttons even when HUD is hidden.
+        if (press && up_next_was_visible && px >= 776 && px <= 1256 &&
+            py >= 408 && py <= 576) {
+          if (py >= 532 && py <= 566) {
+            if (px >= 792 && px <= 1036) {
+              state_.ended_naturally = true;
+              quit_ = true;
+              return false;
+            }
+            if (px >= 1048 && px <= 1240) {
+              state_.autoplay_cancelled = true;
+              continue;
+            }
+          }
+          continue;
+        }
         if(press && !controls_were_visible)continue;
         if (menu_) {
           if (press) {
-            if (px >= 240 && px <= 1040 && py >= 122 && py <= 548) {
-              // Check vertical rows (0..3): y = 194 + i*60, h = 54.
+            const DrawerLayout dl = drawer_layout();
+            if (px >= dl.panel_x && px <= dl.panel_x + dl.panel_w &&
+                py >= dl.panel_y && py <= dl.panel_y + dl.panel_h) {
               bool handled = false;
-              for (int i = 0; i < kMenuRows; ++i) {
-                const float ry = 194.0f + i * 60.0f;
-                if (px >= 260 && px <= 1020 && py >= ry && py <= ry + 54.0f) {
+              const int n = static_cast<int>(menu_rows_.size());
+              for (int i = 0; i < n; ++i) {
+                const float ry = static_cast<float>(dl.row_y0 + i * dl.row_pitch);
+                if (px >= dl.row_x && px <= dl.row_x + dl.row_w && py >= ry &&
+                    py <= ry + dl.row_h) {
                   menu_row_ = i;
-                  if (px >= 636 && px <= 696) {
+                  const MenuRowKind kind = menu_rows_[static_cast<size_t>(i)];
+                  const bool is_bool_row =
+                      kind == MenuRowKind::SponsorBlock ||
+                      kind == MenuRowKind::Loop ||
+                      kind == MenuRowKind::ScreenOff ||
+                      kind == MenuRowKind::LiveChat;
+                  if (px >= dl.left_x0 && px <= dl.left_x1) {
                     step_menu_value(-1);
-                  } else if (px >= 948 && px <= 1008) {
+                  } else if (px >= dl.right_x0 && px <= dl.right_x1) {
                     step_menu_value(1);
-                  } else if (px >= 696 && px <= 948 && i == 3) {
+                  } else if (px >= dl.left_x1 && px <= dl.right_x0 && is_bool_row) {
                     step_menu_value(1);
                   }
                   handled = true;
                   break;
                 }
               }
-              // Check Applica / Chiudi buttons (y = 444..490).
-              if (!handled && py >= 444 && py <= 490) {
-                if (px >= 694 && px <= 850) {
+              if (!handled && py >= dl.btn_y && py <= dl.btn_y + dl.btn_h) {
+                if (px >= dl.apply_x0 && px <= dl.apply_x1) {
                   apply_menu_and_close();
-                } else if (px >= 864 && px <= 1020) {
+                } else if (px >= dl.close_x0 && px <= dl.close_x1) {
                   cancel_menu();
                 }
               }
@@ -1623,6 +2157,7 @@ class Player {
         toggle = toggle || (k == SDLK_SPACE);
         options = options || (k == SDLK_x);
         timeline = timeline || (k == SDLK_y);
+        play_next_now = play_next_now || (k == SDLK_n || k == SDLK_r);
         if (k == SDLK_RIGHT) horizontal = 1;
         else if (k == SDLK_LEFT) horizontal = -1;
         if (k == SDLK_DOWN) vertical = 1;
@@ -1637,6 +2172,14 @@ class Player {
     }
     padUpdate(&pad_);
     u64 down = padGetButtonsDown(&pad_);
+    if (screen_off_) {
+      if (down != 0) {
+        screen_off_ = false;
+        controls_hidden_ = false;
+        hud_until_ = Wall::now() + std::chrono::seconds(4);
+      }
+      return !quit_ && !stop_;
+    }
     if (!(padGetButtons(&pad_) & HidNpadButton_A))
       a_released_ = true;
     toggle |= (a_released_ && (down & HidNpadButton_A));
@@ -1644,6 +2187,9 @@ class Player {
     options |= ((down & HidNpadButton_X) != 0);
     timeline |= ((down & HidNpadButton_Y) != 0);
     exit_now |= ((down & HidNpadButton_Plus) != 0);
+    if (up_next_was_visible && (down & HidNpadButton_R)) {
+      play_next_now = true;
+    }
     if (down & HidNpadButton_Right) horizontal = 1;
     else if (down & HidNpadButton_Left) horizontal = -1;
     if (down & HidNpadButton_Down) vertical = 1;
@@ -1663,13 +2209,20 @@ class Player {
       stick_v_repeat_=Wall::now()+std::chrono::milliseconds(140);
     }
     if(!yaxis)stick_v_repeat_=Wall::time_point{};
-    seek_jump+=(down&HidNpadButton_R?10:0)-(down&HidNpadButton_L?10:0)
-            +(down&HidNpadButton_ZR?30:0)-(down&HidNpadButton_ZL?30:0);
+    if (!play_next_now) {
+      seek_jump+=(down&HidNpadButton_R?10:0)-(down&HidNpadButton_L?10:0)
+              +(down&HidNpadButton_ZR?30:0)-(down&HidNpadButton_ZL?30:0);
+    }
 
 #endif
     if (exit_now) {
       quit_ = true;
       state_.user_quit = true;
+      return false;
+    }
+    if (up_next_was_visible && play_next_now) {
+      state_.ended_naturally = true;
+      quit_ = true;
       return false;
     }
 
@@ -1678,8 +2231,9 @@ class Player {
         cancel_menu();
         hud_until_ = Wall::now() + std::chrono::seconds(3);
       } else {
+        const int n = std::max(1, static_cast<int>(menu_rows_.size()));
         if (vertical) {
-          menu_row_ = (menu_row_ + vertical + kMenuRows) % kMenuRows;
+          menu_row_ = (menu_row_ + vertical + n) % n;
         }
         int step_dir = horizontal ? horizontal : (seek_jump > 0 ? 1 : seek_jump < 0 ? -1 : 0);
         if (step_dir) {
@@ -1700,7 +2254,9 @@ class Player {
 
     if(activity && !back){controls_hidden_=false;hud_until_=Wall::now()+std::chrono::seconds(4);}
     if (back) {
-      if(visible_before_input) {
+      if (up_next_was_visible) {
+        state_.autoplay_cancelled = true;
+      } else if(visible_before_input) {
         scrubbing_=false;dragging_seek_=false;
         controls_hidden_=true;hud_until_=Wall::time_point{};
       } else {
@@ -1724,6 +2280,10 @@ class Player {
       if (horizontal)
         seek_preview_ = std::clamp(seek_preview_ + horizontal * 10, 0.0,
                                    std::max(0.0, duration_ - .1));
+      if (vertical && !source_.chapters.empty()) {
+        // Up (-1) jumps to Next chapter, Down (+1) jumps to Previous chapter.
+        jump_scrub_chapter(vertical < 0 ? 1 : -1);
+      }
       if (toggle) {
         restart(seek_preview_);
         if (restarting_)
@@ -1954,12 +2514,20 @@ class Player {
       status = captions_->status;
     }
     if (!cue.empty() && !menu_) {
+      const int sub_font_logical =
+          subtitle_size_ <= 0 ? 24 : subtitle_size_ >= 2 ? 38 : 30;
+      const int sub_px = unit(sub_font_logical);
+      const Uint8 sub_alpha =
+          subtitle_bg_opacity_ <= 0   ? 0
+          : subtitle_bg_opacity_ == 1 ? 128
+          : subtitle_bg_opacity_ == 2 ? 192
+                                      : 255;
       std::vector<std::string> lines;
       std::istringstream words(cue);
       std::string word, line;
       while (words >> word) {
         std::string next = line.empty() ? word : line + " " + word;
-        if (text_->width(next, unit(30)) > w - unit(140) && !line.empty()) {
+        if (text_->width(next, sub_px) > w - unit(140) && !line.empty()) {
           lines.push_back(line);
           line = word;
         } else
@@ -1969,16 +2537,19 @@ class Player {
         lines.push_back(line);
       if (lines.size() > 3)
         lines.erase(lines.begin(), lines.end() - 3);
-      int y =
-          h - unit((controls_visible() ? 145 : 35) + static_cast<int>(lines.size()) * 38);
+      const int line_step = unit(sub_font_logical + 10);
+      const int box_h = unit(sub_font_logical + 12);
+      int y = h - unit(controls_visible() ? 145 : 35) -
+              static_cast<int>(lines.size()) * line_step;
       for (const auto &s : lines) {
-        int sw = text_->width(s, unit(30));
-        SDL_Rect background{(w - sw) / 2 - unit(12), y, sw + unit(24),
-                            unit(42)};
-        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 210);
-        SDL_RenderFillRect(renderer_, &background);
-        text_->draw(s, (w - sw) / 2, y, unit(30), {255, 255, 255, 255});
-        y += unit(40);
+        int sw = text_->width(s, sub_px);
+        if (sub_alpha > 0) {
+          SDL_Rect background{(w - sw) / 2 - unit(12), y, sw + unit(24), box_h};
+          SDL_SetRenderDrawColor(renderer_, 0, 0, 0, sub_alpha);
+          SDL_RenderFillRect(renderer_, &background);
+        }
+        text_->draw(s, (w - sw) / 2, y, sub_px, {255, 255, 255, 255});
+        y += line_step;
       }
     }
     auto truncate_utf8 = [&](const std::string &s, int px,
@@ -2013,6 +2584,138 @@ class Player {
       text_->draw(out, dx, dy, px, col, box_w);
       return tw;
     };
+    if (live_chat_enabled_ && !menu_) {
+      const bool ctrl_vis = controls_visible();
+      const int chat_w = unit(340);
+      const int chat_x = w - chat_w - unit(12);
+      const int chat_y = unit(20);
+      const int chat_h = h - unit(ctrl_vis ? 156 : 40);
+      if (chat_h > unit(120)) {
+        const uint64_t ver =
+            live_chat_version_.load(std::memory_order_acquire);
+        if (ver != rendered_chat_version_ || w != rendered_chat_w_ ||
+            h != rendered_chat_h_ || ctrl_vis != rendered_chat_controls_) {
+          auto fit_layout = [&](const std::string &s, int box_w, int box_h,
+                                int max_px, int min_px, std::string &out_text,
+                                int &out_px, int &out_tw, int &out_dy) {
+            int px = std::max(8, max_px);
+            const int floor_px = std::max(8, std::min(min_px, px));
+            while (px > floor_px && text_->width(s, px) > box_w)
+              --px;
+            out_text = truncate_utf8(s, px, box_w);
+            out_px = px;
+            out_tw = text_->width(out_text, px);
+            out_dy = std::max(0, (box_h - (px + unit(6))) / 2);
+          };
+
+          std::vector<LiveChatMessage> snapshot;
+          std::string cstatus;
+          {
+            std::lock_guard<std::mutex> lock(chat_mutex_);
+            snapshot.assign(chat_messages_.begin(), chat_messages_.end());
+            cstatus = chat_status_;
+          }
+
+          int htw = 0;
+          fit_layout(newpipe::ui("Live Chat"), chat_w - unit(24), unit(28),
+                     unit(17), unit(13), rendered_chat_header_,
+                     rendered_chat_header_px_, htw, rendered_chat_header_dy_);
+          rendered_chat_lines_.clear();
+          rendered_chat_status_.clear();
+          if (snapshot.empty()) {
+            if (!cstatus.empty()) {
+              int stw = 0;
+              fit_layout(cstatus, chat_w - unit(24), unit(30), unit(15),
+                         unit(12), rendered_chat_status_,
+                         rendered_chat_status_px_, stw,
+                         rendered_chat_status_dy_);
+            }
+          } else {
+            const int line_h = unit(22);
+            const int max_lines =
+                std::min(20, std::max(1, (chat_h - unit(50)) / line_h));
+            const size_t start_idx =
+                snapshot.size() > static_cast<size_t>(max_lines)
+                    ? snapshot.size() - static_cast<size_t>(max_lines)
+                    : 0;
+            int cy = chat_y + unit(44);
+            rendered_chat_lines_.reserve(snapshot.size() - start_idx);
+            for (size_t i = start_idx;
+                 i < snapshot.size() &&
+                 cy + line_h <= chat_y + chat_h - unit(6);
+                 ++i) {
+              const auto &m = snapshot[i];
+              CachedChatLine line;
+              line.author_col =
+                  m.is_owner ? SDL_Color{255, 206, 84, 255}
+                  : m.is_moderator ? SDL_Color{100, 181, 246, 255}
+                                   : accent_rgb_;
+              const std::string author_prefix =
+                  m.author.empty() ? "" : (m.author + ": ");
+              int aw = 0;
+              if (!author_prefix.empty()) {
+                line.author_x = chat_x + unit(10);
+                line.author_w = (chat_w - unit(20)) / 2;
+                int dy = 0;
+                fit_layout(author_prefix, line.author_w, line_h, unit(14),
+                           unit(11), line.author_text, line.author_px, aw, dy);
+                line.author_dy = cy + dy;
+              }
+              line.body_x = chat_x + unit(10) + aw + (aw > 0 ? unit(4) : 0);
+              line.body_w = (chat_x + chat_w - unit(10)) - line.body_x;
+              if (line.body_w > unit(24) && !m.text.empty()) {
+                int btw = 0, dy = 0;
+                fit_layout(m.text, line.body_w, line_h, unit(14), unit(11),
+                           line.body_text, line.body_px, btw, dy);
+                line.body_dy = cy + dy;
+              }
+              rendered_chat_lines_.push_back(std::move(line));
+              cy += line_h;
+            }
+          }
+          rendered_chat_version_ = ver;
+          rendered_chat_w_ = w;
+          rendered_chat_h_ = h;
+          rendered_chat_controls_ = ctrl_vis;
+        }
+
+        SDL_Rect chat_bg{chat_x, chat_y, chat_w, chat_h};
+        SDL_SetRenderDrawColor(renderer_, 10, 14, 22, 198);
+        SDL_RenderFillRect(renderer_, &chat_bg);
+        SDL_SetRenderDrawColor(renderer_, 56, 68, 94, 180);
+        SDL_RenderDrawRect(renderer_, &chat_bg);
+        if (!rendered_chat_header_.empty()) {
+          text_->draw(rendered_chat_header_, chat_x + unit(12),
+                      chat_y + unit(6) + rendered_chat_header_dy_,
+                      rendered_chat_header_px_, {245, 247, 252, 255},
+                      chat_w - unit(24));
+        }
+        SDL_Rect chat_div{chat_x + unit(10), chat_y + unit(36),
+                          chat_w - unit(20), std::max(1, unit(1))};
+        SDL_SetRenderDrawColor(renderer_, 56, 68, 94, 170);
+        SDL_RenderFillRect(renderer_, &chat_div);
+
+        if (rendered_chat_lines_.empty()) {
+          if (!rendered_chat_status_.empty()) {
+            text_->draw(rendered_chat_status_, chat_x + unit(12),
+                        chat_y + unit(48) + rendered_chat_status_dy_,
+                        rendered_chat_status_px_, {170, 184, 208, 240},
+                        chat_w - unit(24));
+          }
+        } else {
+          for (const auto &line : rendered_chat_lines_) {
+            if (!line.author_text.empty()) {
+              text_->draw(line.author_text, line.author_x, line.author_dy,
+                          line.author_px, line.author_col, line.author_w);
+            }
+            if (!line.body_text.empty()) {
+              text_->draw(line.body_text, line.body_x, line.body_dy,
+                          line.body_px, {235, 240, 248, 245}, line.body_w);
+            }
+          }
+        }
+      }
+    }
     if (menu_) {
       auto draw_arrow = [&](int cx, int cy, int half_h, bool right,
                             SDL_Color col) {
@@ -2025,13 +2728,16 @@ class Player {
         }
       };
 
+      const DrawerLayout dl = drawer_layout();
+
       // Subtle backdrop dim behind modal drawer.
       SDL_Rect backdrop{0, 0, w, h - unit(128)};
       SDL_SetRenderDrawColor(renderer_, 4, 7, 13, 120);
       SDL_RenderFillRect(renderer_, &backdrop);
 
-      // Centered vertical modal drawer (logical 240..1040 x 122..548, 4 rows).
-      SDL_Rect panel{unit(240), unit(122), unit(800), unit(426)};
+      // Dynamic centered vertical modal drawer.
+      SDL_Rect panel{unit(dl.panel_x), unit(dl.panel_y), unit(dl.panel_w),
+                     unit(dl.panel_h)};
       SDL_SetRenderDrawColor(renderer_, 14, 19, 30, 246);
       SDL_RenderFillRect(renderer_, &panel);
       SDL_SetRenderDrawColor(renderer_, 66, 80, 108, 225);
@@ -2050,7 +2756,7 @@ class Player {
         const std::string badge_out = truncate_utf8(badge, bpx, max_badge_inner);
         const int bw = std::min(unit(264), text_->width(badge_out, bpx) + unit(24));
         badge_w_reserved = bw + unit(16);
-        SDL_Rect badge_rect{unit(1020) - bw, unit(137), bw, unit(32)};
+        SDL_Rect badge_rect{unit(1020) - bw, unit(dl.panel_y + 11), bw, unit(30)};
         SDL_SetRenderDrawColor(renderer_, 120, 48, 24, 235);
         SDL_RenderFillRect(renderer_, &badge_rect);
         SDL_SetRenderDrawColor(renderer_, 255, 168, 88, 220);
@@ -2059,14 +2765,14 @@ class Player {
                     badge_rect.w - unit(16), badge_rect.h, bpx, bmin,
                     {255, 220, 160, 255}, true);
       }
-      draw_fitted(newpipe::ui("Impostazioni video"), unit(268), unit(134),
-                  unit(752) - badge_w_reserved, unit(38), unit(24), unit(17),
-                  {245, 247, 252, 255}, false);
-      SDL_Rect divider{unit(260), unit(182), unit(760), std::max(1, unit(1))};
+      draw_fitted(newpipe::ui("Impostazioni video"), unit(268),
+                  unit(dl.panel_y + 8), unit(752) - badge_w_reserved, unit(36),
+                  unit(23), unit(17), {245, 247, 252, 255}, false);
+      SDL_Rect divider{unit(260), unit(dl.panel_y + 49), unit(760),
+                       std::max(1, unit(1))};
       SDL_SetRenderDrawColor(renderer_, 56, 68, 94, 190);
       SDL_RenderFillRect(renderer_, &divider);
 
-      // Build current row labels & values (4 rows: Quality, Speed, Subtitles, SponsorBlock).
       std::string caption_val = newpipe::ui("Disattivati");
       if (caption_choice_ >= 0 &&
           caption_choice_ < static_cast<int>(source_.captions.size())) {
@@ -2074,38 +2780,74 @@ class Player {
                       std::to_string(caption_choice_ + 1) + "/" +
                       std::to_string(source_.captions.size()) + ")";
       }
-      const std::string row_labels[kMenuRows] = {
-          newpipe::ui("Qualità"),
-          newpipe::ui("Velocità"),
-          newpipe::ui("Sottotitoli"),
-          "SponsorBlock",
-      };
-      const std::string row_values[kMenuRows] = {
-          quality_option_label(quality_choice_),
-          speed_text(speeds_[speed_choice_]),
-          caption_val,
-          sponsorblock_enabled_ ? newpipe::ui("Attivo")
-                                : newpipe::ui("Disattivo"),
-      };
-      const bool row_dirty[kMenuRows] = {
-          quality_choice_ != initial_quality_choice_,
-          false,
-          false,
-          false,
-      };
+      std::string audio_val;
+      if (audio_track_choice_ >= 0 &&
+          audio_track_choice_ <
+              static_cast<int>(source_.available_audio_tracks.size())) {
+        audio_val =
+            source_.available_audio_tracks[static_cast<size_t>(audio_track_choice_)]
+                .label;
+      }
 
-      for (int i = 0; i < kMenuRows; ++i) {
-        const int ry = unit(194 + i * 60);
-        const int rh = unit(54);
+      const int nrows = static_cast<int>(menu_rows_.size());
+      for (int i = 0; i < nrows; ++i) {
+        const MenuRowKind kind = menu_rows_[static_cast<size_t>(i)];
+        std::string rlabel, rvalue;
+        bool rdirty = false;
+        switch (kind) {
+        case MenuRowKind::Quality:
+          rlabel = newpipe::ui("Qualità");
+          rvalue = quality_option_label(quality_choice_);
+          rdirty = quality_choice_ != initial_quality_choice_;
+          break;
+        case MenuRowKind::Speed:
+          rlabel = newpipe::ui("Velocità");
+          rvalue = speed_text(speeds_[speed_choice_]);
+          break;
+        case MenuRowKind::Captions:
+          rlabel = newpipe::ui("Sottotitoli");
+          rvalue = caption_val;
+          break;
+        case MenuRowKind::AudioTrack:
+          rlabel = newpipe::ui("Audio");
+          rvalue = audio_val;
+          rdirty = audio_track_choice_ != initial_audio_track_choice_;
+          break;
+        case MenuRowKind::SponsorBlock:
+          rlabel = "SponsorBlock";
+          rvalue = sponsorblock_enabled_ ? newpipe::ui("Attivo")
+                                         : newpipe::ui("Disattivo");
+          break;
+        case MenuRowKind::Loop:
+          rlabel = newpipe::ui("Ripeti");
+          rvalue = loop_enabled_ ? newpipe::ui("Attivo")
+                                 : newpipe::ui("Disattivo");
+          break;
+        case MenuRowKind::ScreenOff:
+          rlabel = newpipe::ui("Schermo spento");
+          rvalue = screen_off_ ? newpipe::ui("Attivo")
+                               : newpipe::ui("Disattivo");
+          break;
+        case MenuRowKind::LiveChat:
+          rlabel = newpipe::ui("Live Chat");
+          rvalue = live_chat_enabled_ ? newpipe::ui("Attivo")
+                                      : newpipe::ui("Disattivo");
+          break;
+        }
+
+        const int ry = unit(dl.row_y0 + i * dl.row_pitch);
+        const int rh = unit(dl.row_h);
         const bool focused = (i == menu_row_);
-        SDL_Rect row_rect{unit(260), ry, unit(760), rh};
+        SDL_Rect row_rect{unit(dl.row_x), ry, unit(dl.row_w), rh};
         if (focused) {
           SDL_SetRenderDrawColor(renderer_, 34, 44, 66, 245);
           SDL_RenderFillRect(renderer_, &row_rect);
-          SDL_SetRenderDrawColor(renderer_, 255, 82, 107, 210);
+          SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                                 accent_rgb_.b, 210);
           SDL_RenderDrawRect(renderer_, &row_rect);
           SDL_Rect accent{row_rect.x, row_rect.y, std::max(3, unit(4)), rh};
-          SDL_SetRenderDrawColor(renderer_, 255, 82, 107, 255);
+          SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                                 accent_rgb_.b, 255);
           SDL_RenderFillRect(renderer_, &accent);
         } else {
           SDL_SetRenderDrawColor(renderer_, 20, 26, 40, 220);
@@ -2114,14 +2856,13 @@ class Player {
           SDL_RenderDrawRect(renderer_, &row_rect);
         }
 
-        // Left row label + optional pending-restart dot (fits safely before x=640).
-        const int label_max_w = row_dirty[i] ? unit(324) : unit(344);
+        const int label_max_w = rdirty ? unit(324) : unit(344);
         const int lw = draw_fitted(
-            row_labels[i], unit(280), ry, label_max_w, rh, unit(20), unit(15),
+            rlabel, unit(280), ry, label_max_w, rh, unit(19), unit(14),
             focused ? SDL_Color{255, 255, 255, 255}
                     : SDL_Color{184, 196, 220, 255},
             false);
-        if (row_dirty[i]) {
+        if (rdirty) {
           const int dot_sz = std::max(6, unit(8));
           const int dot_x = std::min(unit(620), unit(290) + lw);
           SDL_Rect dot{dot_x, ry + (rh - dot_sz) / 2, dot_sz, dot_sz};
@@ -2129,42 +2870,44 @@ class Player {
           SDL_RenderFillRect(renderer_, &dot);
         }
 
-        // Right selector: [ ◀ ]   value   [ ▶ ]
-        SDL_Rect left_btn{unit(640), ry + unit(7), unit(52), unit(40)};
-        SDL_Rect right_btn{unit(952), ry + unit(7), unit(52), unit(40)};
+        SDL_Rect left_btn{unit(640), ry + unit(5), unit(52), unit(34)};
+        SDL_Rect right_btn{unit(952), ry + unit(5), unit(52), unit(34)};
         SDL_SetRenderDrawColor(renderer_, focused ? 48 : 30, focused ? 58 : 38,
                                focused ? 84 : 56, 240);
         SDL_RenderFillRect(renderer_, &left_btn);
         SDL_RenderFillRect(renderer_, &right_btn);
-        const SDL_Color arrow_col = focused ? SDL_Color{255, 120, 140, 255}
-                                            : SDL_Color{160, 174, 198, 230};
+        const SDL_Color arrow_col =
+            focused ? accent_rgb_ : SDL_Color{160, 174, 198, 230};
         draw_arrow(left_btn.x + left_btn.w / 2, left_btn.y + left_btn.h / 2,
-                   std::max(5, unit(7)), false, arrow_col);
+                   std::max(4, unit(6)), false, arrow_col);
         draw_arrow(right_btn.x + right_btn.w / 2, right_btn.y + right_btn.h / 2,
-                   std::max(5, unit(7)), true, arrow_col);
+                   std::max(4, unit(6)), true, arrow_col);
 
         const SDL_Color val_col =
-            row_dirty[i] ? SDL_Color{255, 212, 140, 255}
-                         : SDL_Color{245, 247, 252, 255};
-        draw_fitted(row_values[i], unit(698), ry, unit(248), rh, unit(19),
-                    unit(13), val_col, true);
+            rdirty ? SDL_Color{255, 212, 140, 255}
+                   : SDL_Color{245, 247, 252, 255};
+        draw_fitted(rvalue, unit(698), ry, unit(248), rh, unit(18),
+                    unit(12), val_col, true);
       }
 
-      // Action buttons: Applica / Chiudi (auto-fitted & centered in all 7 locales).
-      SDL_Rect apply_btn{unit(694), unit(444), unit(156), unit(46)};
-      SDL_Rect close_btn{unit(864), unit(444), unit(156), unit(46)};
+      // Action buttons: Applica / Chiudi.
+      SDL_Rect apply_btn{unit(dl.apply_x0), unit(dl.btn_y),
+                         unit(dl.apply_x1 - dl.apply_x0), unit(dl.btn_h)};
+      SDL_Rect close_btn{unit(dl.close_x0), unit(dl.btn_y),
+                         unit(dl.close_x1 - dl.close_x0), unit(dl.btn_h)};
       if (needs_restart) {
-        SDL_SetRenderDrawColor(renderer_, 220, 56, 82, 248);
+        SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                               accent_rgb_.b, 245);
       } else {
         SDL_SetRenderDrawColor(renderer_, 42, 54, 78, 240);
       }
       SDL_RenderFillRect(renderer_, &apply_btn);
       SDL_SetRenderDrawColor(renderer_, needs_restart ? 255 : 74,
-                             needs_restart ? 140 : 90,
-                             needs_restart ? 158 : 120, 220);
+                             needs_restart ? 170 : 90,
+                             needs_restart ? 185 : 120, 220);
       SDL_RenderDrawRect(renderer_, &apply_btn);
       draw_fitted(newpipe::ui("Applica"), apply_btn.x + unit(10), apply_btn.y,
-                  apply_btn.w - unit(20), apply_btn.h, unit(19), unit(13),
+                  apply_btn.w - unit(20), apply_btn.h, unit(18), unit(13),
                   {255, 255, 255, 255}, true);
 
       SDL_SetRenderDrawColor(renderer_, 32, 40, 58, 240);
@@ -2172,14 +2915,128 @@ class Player {
       SDL_SetRenderDrawColor(renderer_, 64, 76, 102, 200);
       SDL_RenderDrawRect(renderer_, &close_btn);
       draw_fitted(newpipe::ui("Chiudi"), close_btn.x + unit(10), close_btn.y,
-                  close_btn.w - unit(20), close_btn.h, unit(19), unit(13),
+                  close_btn.w - unit(20), close_btn.h, unit(18), unit(13),
                   {215, 224, 240, 255}, true);
 
       // Footer hint bar (auto-scales smoothly for long French/German strings).
       draw_fitted(
-          newpipe::ui("Su/Giù: seleziona  •  Sinistra/Destra: cambia  •  A: applica  •  B/X: chiudi"),
-          unit(264), unit(500), unit(752), unit(36), unit(16), unit(11),
-          {154, 168, 194, 255}, false);
+          newpipe::ui("Su/Giù: seleziona | Sinistra/Destra: cambia | A: applica | B/X: chiudi"),
+          unit(264), unit(dl.footer_y), unit(752), unit(dl.footer_h), unit(15),
+          unit(11), {154, 168, 194, 255}, false);
+    }
+    if (up_next_visible()) {
+      pump_next_thumb_upload();
+      const double window = std::min(8.0, duration_ * 0.5);
+      const double rem = std::clamp(duration_ - position_, 0.0, window);
+      const double frac =
+          window > 0.01 ? std::clamp(rem / window, 0.0, 1.0) : 0.0;
+      const int secs = std::clamp(static_cast<int>(std::ceil(rem)), 1, 8);
+
+      // Soft outer shadow + sleek dark card anchored in bottom-right above HUD.
+      SDL_Rect shadow{unit(773), unit(405), unit(486), unit(174)};
+      SDL_SetRenderDrawColor(renderer_, 4, 7, 13, 120);
+      SDL_RenderFillRect(renderer_, &shadow);
+      SDL_Rect card{unit(776), unit(408), unit(480), unit(168)};
+      SDL_SetRenderDrawColor(renderer_, 14, 21, 36, 236);
+      SDL_RenderFillRect(renderer_, &card);
+      SDL_SetRenderDrawColor(renderer_, 43, 59, 89, 235);
+      SDL_RenderDrawRect(renderer_, &card);
+
+      // Animated accent countdown bar along the top edge of the card.
+      const int bar_h = std::max(3, unit(4));
+      SDL_Rect cd_track{card.x, card.y, card.w, bar_h};
+      SDL_SetRenderDrawColor(renderer_, 32, 42, 64, 220);
+      SDL_RenderFillRect(renderer_, &cd_track);
+      const int cd_w = static_cast<int>(card.w * frac);
+      if (cd_w > 0) {
+        SDL_Rect cd_fill{card.x, card.y, cd_w, bar_h};
+        SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                               accent_rgb_.b, 255);
+        SDL_RenderFillRect(renderer_, &cd_fill);
+      }
+
+      // Left column: 16:9 next-video thumbnail preview (176x99).
+      SDL_Rect thumb_rect{unit(792), unit(424), unit(176), unit(99)};
+      SDL_SetRenderDrawColor(renderer_, 20, 28, 46, 255);
+      SDL_RenderFillRect(renderer_, &thumb_rect);
+      if (next_thumbnail_) {
+        SDL_RenderCopy(renderer_, next_thumbnail_, nullptr, &thumb_rect);
+      } else {
+        // Minimalist centered play icon placeholder while loading/unavailable.
+        const int tri_h = std::max(8, unit(12));
+        const int cx = thumb_rect.x + thumb_rect.w / 2;
+        const int cy = thumb_rect.y + thumb_rect.h / 2;
+        SDL_SetRenderDrawColor(renderer_, 76, 94, 128, 190);
+        for (int dy = -tri_h; dy <= tri_h; ++dy) {
+          const int span = std::max(1, (tri_h - std::abs(dy)) * 3 / 2);
+          SDL_Rect row{cx - tri_h / 2, cy + dy, span, 1};
+          SDL_RenderFillRect(renderer_, &row);
+        }
+      }
+      SDL_SetRenderDrawColor(renderer_, 56, 72, 102, 220);
+      SDL_RenderDrawRect(renderer_, &thumb_rect);
+
+      // Right column: accent countdown header + 2-line wrapped title.
+      draw_fitted(newpipe::ui("Prossimo video tra ") + std::to_string(secs) + "s",
+                  unit(982), unit(422), unit(258), unit(24), unit(15), unit(11),
+                  accent_rgb_, false);
+      const int title_px = unit(17);
+      const int title_w = unit(258);
+      std::string line1, line2;
+      {
+        std::istringstream iss(source_.next_video_title);
+        std::string word;
+        bool on_second = false;
+        while (iss >> word) {
+          if (!on_second) {
+            std::string cand = line1.empty() ? word : (line1 + " " + word);
+            if (text_->width(cand, title_px) <= title_w) {
+              line1 = std::move(cand);
+            } else if (line1.empty()) {
+              line1 = truncate_utf8(word, title_px, title_w);
+              on_second = true;
+            } else {
+              on_second = true;
+              line2 = std::move(word);
+            }
+          } else {
+            line2 += line2.empty() ? word : (" " + word);
+          }
+        }
+        if (line1.empty() && !source_.next_video_title.empty()) {
+          line1 = truncate_utf8(source_.next_video_title, title_px, title_w);
+        }
+        if (!line2.empty()) {
+          line2 = truncate_utf8(line2, title_px, title_w);
+        }
+      }
+      if (!line1.empty()) {
+        draw_fitted(line1, unit(982), unit(450), title_w, unit(24), title_px,
+                    unit(13), {245, 247, 252, 255}, false);
+      }
+      if (!line2.empty()) {
+        draw_fitted(line2, unit(982), unit(476), title_w, unit(24), title_px,
+                    unit(13), {224, 232, 246, 255}, false);
+      }
+
+      // Bottom action pills explicitly showing [R] and [B].
+      SDL_Rect play_btn{unit(792), unit(532), unit(244), unit(34)};
+      SDL_Rect cancel_btn{unit(1048), unit(532), unit(192), unit(34)};
+      SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                             accent_rgb_.b, 245);
+      SDL_RenderFillRect(renderer_, &play_btn);
+      SDL_SetRenderDrawColor(renderer_, 255, 255, 255, 65);
+      SDL_RenderDrawRect(renderer_, &play_btn);
+      draw_fitted(newpipe::ui("[R] Riproduci ora"), play_btn.x + unit(10),
+                  play_btn.y, play_btn.w - unit(20), play_btn.h, unit(16),
+                  unit(11), {255, 255, 255, 255}, true);
+      SDL_SetRenderDrawColor(renderer_, 30, 39, 58, 242);
+      SDL_RenderFillRect(renderer_, &cancel_btn);
+      SDL_SetRenderDrawColor(renderer_, 74, 92, 124, 220);
+      SDL_RenderDrawRect(renderer_, &cancel_btn);
+      draw_fitted(newpipe::ui("[B] Annulla"), cancel_btn.x + unit(10),
+                  cancel_btn.y, cancel_btn.w - unit(20), cancel_btn.h, unit(16),
+                  unit(11), {220, 228, 242, 255}, true);
     }
     const bool notice_active = !notice_.empty() && Wall::now() < notice_until_;
     if (!notice_active && !notice_.empty())
@@ -2225,7 +3082,7 @@ class Player {
           duration_ > 0
               ? time_text(scrubbing_ ? seek_preview_ : position_) + " / " +
                     time_text(duration_)
-              : time_text(position_) + "  •  LIVE";
+              : time_text(position_) + "  |  LIVE";
       draw_fitted(time_display, unit(240), unit(628), unit(632), unit(40),
                   unit(19), unit(14), {220, 228, 242, 255}, false);
       draw_fitted(quality_badge(), unit(904), unit(628), unit(114),
@@ -2270,8 +3127,27 @@ class Player {
         SDL_Rect progress = track;
         progress.w = static_cast<int>(
             track.w * std::clamp(position_ / duration_, 0.0, 1.0));
-        SDL_SetRenderDrawColor(renderer_, 255, 82, 107, 255);
+        SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                               accent_rgb_.b, 255);
         SDL_RenderFillRect(renderer_, &progress);
+        // Subtle chapter boundary ticks along the timeline.
+        if (!source_.chapters.empty()) {
+          for (const auto &ch : source_.chapters) {
+            if (ch.start_seconds > 0.5 && ch.start_seconds < duration_ - 0.5) {
+              const int cx =
+                  track.x +
+                  static_cast<int>(
+                      track.w * std::clamp(ch.start_seconds / duration_, 0.0, 1.0));
+              SDL_Rect tick_bg{cx - 1, bar_y - 1, std::max(3, unit(3)),
+                               bar_h + 2};
+              SDL_SetRenderDrawColor(renderer_, 10, 14, 22, 230);
+              SDL_RenderFillRect(renderer_, &tick_bg);
+              SDL_Rect tick{cx, bar_y - 1, std::max(1, unit(2)), bar_h + 2};
+              SDL_SetRenderDrawColor(renderer_, 245, 247, 252, 230);
+              SDL_RenderFillRect(renderer_, &tick);
+            }
+          }
+        }
       } else {
         SDL_Rect live_bar = track;
         SDL_SetRenderDrawColor(renderer_, 229, 57, 53, 255);
@@ -2285,16 +3161,27 @@ class Player {
                              std::clamp(seek_preview_ / duration_, 0.0, 1.0));
         SDL_Rect marker_ring{thumb - unit(6), bar_y - unit(7), unit(12),
                              bar_h + unit(14)};
-        SDL_SetRenderDrawColor(renderer_, 255, 82, 107, 255);
+        SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                               accent_rgb_.b, 255);
         SDL_RenderFillRect(renderer_, &marker_ring);
         SDL_Rect marker{thumb - unit(4), bar_y - unit(5), unit(8),
                         bar_h + unit(10)};
         SDL_SetRenderDrawColor(renderer_, 255, 255, 255, 255);
         SDL_RenderFillRect(renderer_, &marker);
-        // Floating timestamp preview pill above the seek thumb.
-        const std::string preview_ts = time_text(seek_preview_);
-        const int tw = text_->width(preview_ts, unit(18));
-        const int pw = tw + unit(24);
+        // Floating timestamp (+ optional chapter title) preview pill above seek thumb.
+        std::string preview_text = time_text(seek_preview_);
+        const int ch_idx = chapter_index_at(seek_preview_);
+        if (ch_idx >= 0 &&
+            ch_idx < static_cast<int>(source_.chapters.size()) &&
+            !source_.chapters[static_cast<size_t>(ch_idx)].title.empty()) {
+          preview_text +=
+              "  |  " + source_.chapters[static_cast<size_t>(ch_idx)].title;
+        }
+        const int max_pw = std::min(track.w, unit(440));
+        const std::string preview_out =
+            truncate_utf8(preview_text, unit(17), max_pw - unit(24));
+        const int tw = text_->width(preview_out, unit(17));
+        const int pw = std::min(max_pw, tw + unit(24));
         const int ph = unit(30);
         const int pill_x =
             std::clamp(thumb - pw / 2, track.x, track.x + track.w - pw);
@@ -2304,15 +3191,68 @@ class Player {
         SDL_RenderFillRect(renderer_, &preview_pill);
         SDL_Rect preview_accent{pill_x, pill_y + ph - std::max(2, unit(2)), pw,
                                 std::max(2, unit(2))};
-        SDL_SetRenderDrawColor(renderer_, 255, 82, 107, 255);
+        SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                               accent_rgb_.b, 255);
         SDL_RenderFillRect(renderer_, &preview_accent);
-        text_->draw(preview_ts, pill_x + unit(12), pill_y + unit(4), unit(18),
-                    {255, 255, 255, 255}, pw - unit(16));
+        draw_fitted(preview_out, pill_x + unit(10), pill_y, pw - unit(20), ph,
+                    unit(17), unit(12), {255, 255, 255, 255}, true);
+        // Optional storyboard scrubbing preview tile above the timestamp pill.
+        if (source_.storyboard.has_value() &&
+            storyboard_is_valid(*source_.storyboard)) {
+          const auto &sb = *source_.storyboard;
+          const int tiles_per_sheet = std::max(1, sb.cols * sb.rows);
+          const int tile_idx = std::clamp(
+              static_cast<int>(seek_preview_ * 1000.0 / sb.interval_ms), 0,
+              std::max(0, sb.tile_count - 1));
+          const int sheet_idx = tile_idx / tiles_per_sheet;
+          const int local_idx = tile_idx % tiles_per_sheet;
+          const int col = local_idx % sb.cols;
+          const int row = local_idx / sb.cols;
+          request_storyboard_sheet(sheet_idx);
+          pump_storyboard_upload();
+          for (const auto &sh : storyboard_sheets_) {
+            if (sh.index == sheet_idx && sh.texture) {
+              const int sb_w = unit(224);
+              const int sb_h =
+                  std::max(unit(90), sb_w * sb.tile_height /
+                                         std::max(1, sb.tile_width));
+              const int sb_x = std::clamp(thumb - sb_w / 2, track.x,
+                                          track.x + track.w - sb_w);
+              const int sb_y = pill_y - sb_h - unit(8);
+              if (sb_y >= unit(16)) {
+                SDL_Rect frame{sb_x - unit(2), sb_y - unit(2), sb_w + unit(4),
+                               sb_h + unit(4)};
+                SDL_SetRenderDrawColor(renderer_, 16, 22, 34, 245);
+                SDL_RenderFillRect(renderer_, &frame);
+                SDL_Rect src_rect{col * sb.tile_width, row * sb.tile_height,
+                                  sb.tile_width, sb.tile_height};
+                SDL_Rect dst_rect{sb_x, sb_y, sb_w, sb_h};
+                if (src_rect.x + src_rect.w <= sh.w &&
+                    src_rect.y + src_rect.h <= sh.h) {
+                  SDL_RenderCopy(renderer_, sh.texture, &src_rect, &dst_rect);
+                }
+                SDL_SetRenderDrawColor(renderer_, accent_rgb_.r, accent_rgb_.g,
+                                       accent_rgb_.b, 220);
+                SDL_RenderDrawRect(renderer_, &frame);
+              }
+              break;
+            }
+          }
+        }
         label(newpipe::ui(
                   "Scegli il punto: sinistra/destra 10s, poi A. Oppure "
                   "trascina la barra."),
               28, info_y, 17, {210, 218, 234, 255});
         info_y -= 28;
+      } else if (duration_ > 0 && !source_.chapters.empty()) {
+        const int ch_idx = chapter_index_at(position_);
+        if (ch_idx >= 0 &&
+            ch_idx < static_cast<int>(source_.chapters.size()) &&
+            !source_.chapters[static_cast<size_t>(ch_idx)].title.empty()) {
+          label(source_.chapters[static_cast<size_t>(ch_idx)].title, 28, info_y,
+                17, {210, 220, 238, 240});
+          info_y -= 26;
+        }
       }
       if (notice_active) {
         label(notice_, 28, info_y, 18, {255, 208, 142, 255});
@@ -2339,6 +3279,30 @@ class Player {
     }
   }
   void render() {
+    if (screen_off_) {
+      const auto now = Wall::now();
+      const bool show_hint = now < screen_off_hint_until_;
+      if (last_screen_off_present_ != Wall::time_point{} &&
+          now - last_screen_off_present_ < std::chrono::milliseconds(100)) {
+        return;
+      }
+      last_screen_off_present_ = now;
+      int w = 0, h = 0;
+      SDL_GetRendererOutputSize(renderer_, &w, &h);
+      SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
+      SDL_RenderClear(renderer_);
+      if (show_hint && text_) {
+        const float scale = h / 720.0f;
+        const int px = static_cast<int>(18 * scale);
+        const std::string hint =
+            newpipe::ui("Schermo spento - premi un tasto per riattivare");
+        const int tw = text_->width(hint, px);
+        text_->draw(hint, std::max(16, (w - tw) / 2), h / 2 - px / 2, px,
+                    {120, 130, 150, 190}, w - 32);
+      }
+      SDL_RenderPresent(renderer_);
+      return;
+    }
     int w = 0, h = 0;
     SDL_GetRendererOutputSize(renderer_, &w, &h);
     SDL_SetRenderDrawColor(renderer_, 4, 7, 12, 255);
@@ -2384,13 +3348,22 @@ public:
         skipped_segments_(input.sponsor_segments.size(), false),
         qualities_(build_available_qualities(input.available_heights,
                                              input.quality)) {
+    const auto cfg = SettingsStore::instance().settings();
+    subtitle_size_ = std::clamp(cfg.subtitle_size, 0, 2);
+    subtitle_bg_opacity_ = std::clamp(cfg.subtitle_bg_opacity, 0, 3);
+    accent_rgb_ = accent_for_name(cfg.accent_color);
+    loop_enabled_ = state_.loop_enabled;
     state_.software_only = false;
+    rebuild_menu_rows();
 #ifdef __SWITCH__
     last_op_mode_ = appletGetOperationMode();
 #endif
   }
   ~Player() {
     stop_ = true;
+    stop_live_chat(false);
+    stop_storyboard_worker();
+    stop_next_thumb_worker();
     {
       std::lock_guard<std::mutex> lock(caption_job_mutex_);
       caption_stop_ = true;
@@ -2411,12 +3384,19 @@ public:
       audio_thread_.join();
     // Release any zero-copy HW frame references before tearing down SDL.
     pictures_.reset();
+    for (auto &sh : storyboard_sheets_) {
+      if (sh.texture)
+        SDL_DestroyTexture(sh.texture);
+    }
+    storyboard_sheets_.clear();
     ++captions_->generation;
     text_.reset();
     if (texture_)
       SDL_DestroyTexture(texture_);
     if (loading_thumbnail_)
       SDL_DestroyTexture(loading_thumbnail_);
+    if (next_thumbnail_)
+      SDL_DestroyTexture(next_thumbnail_);
     if (renderer_)
       SDL_DestroyRenderer(renderer_);
     if (scaler_)
@@ -2697,6 +3677,7 @@ public:
       hud_until_ = Wall::now() + std::chrono::seconds(4);
     }
     state_.requested_height = -1;
+    state_.requested_audio_track_id.clear();
 #ifdef __SWITCH__
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad_);
@@ -2720,6 +3701,7 @@ public:
     text_->load("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
 #endif
     loading_thumbnail_ = text_->thumbnail(source_.thumbnail_jpeg);
+    init_next_thumbnail();
     render();
     std::atomic_int opening_phase{0};
     std::atomic_bool opened{false};
@@ -2866,6 +3848,16 @@ public:
     }
     if (!open_ok)
       return false;
+    if (!source_.is_live && duration_ <= 0.0 && !source_.url.empty() &&
+        (source_.url.find(".m3u8") != std::string::npos ||
+         source_.url.find("/manifest/") != std::string::npos ||
+         source_.url.rfind("http://", 0) == 0 ||
+         source_.url.rfind("https://", 0) == 0)) {
+      source_.is_live = true;
+      source_.next_video_title.clear();
+      rebuild_menu_rows();
+      log_line("player3: auto-detected live stream from duration=0 HLS/HTTP input");
+    }
     if (opener_resume_fallback) {
       show_notice(newpipe::ui("Ripresa non disponibile: video riavviato"), 5);
       hud_until_ = Wall::now() + std::chrono::seconds(5);
@@ -2882,6 +3874,9 @@ public:
     } else
       audio_done_ = true;
     start_workers();
+    if (source_.is_live && state_.live_chat_enabled) {
+      start_live_chat();
+    }
     loop_started_ = Wall::now();
     last_frame_at_ = loop_started_;
     if (state_.caption_index >= static_cast<int>(source_.captions.size()))
@@ -2971,6 +3966,7 @@ public:
             clock_base_ = first.pts;
         }
         log_line("player3: playback clock started");
+        start_next_thumbnail_fetch_if_needed();
       }
       if (!has_displayed_ && !paused_ && !seeking_ &&
           Wall::now() - loop_started_ > std::chrono::seconds(12)) {
@@ -3065,8 +4061,10 @@ public:
               break;
           }
           if (have) {
-            if (!upload(chosen))
-              return false;
+            if (!screen_off_) {
+              if (!upload(chosen))
+                return false;
+            }
             seek_frame_pending_ = false;
             displayed_pts_ = chosen.pts;
             last_frame_at_ = Wall::now();
@@ -3106,11 +4104,23 @@ public:
           sounds_.size() == 0 && !pending_audio_ &&
           (!has_audio_ || sink_.queued() == 0)) {
         if (!stop_ && !quit_ && !restarting_) {
+          if (loop_enabled_ && duration_ > 0) {
+            std::fill(skipped_segments_.begin(), skipped_segments_.end(), false);
+            if (seek_in_place(0.0)) {
+              continue;
+            }
+            if (!quit_) {
+              state_.restart_at = 0.0;
+              restarting_ = true;
+              quit_ = true;
+            }
+            break;
+          }
           state_.ended_naturally = true;
         }
         break;
       }
-      SDL_Delay(1);
+      SDL_Delay(screen_off_ ? 25 : 1);
     }
     return !stop_ || quit_ || restarting_;
   }

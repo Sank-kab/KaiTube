@@ -29,7 +29,7 @@
     "none": "Keine",
     "refresh": "Aktualisieren",
     "service_init_failed": "Dienststart fehlgeschlagen: {}",
-    "count_with_title": "{} • {} Einträge"
+    "count_with_title": "{} | {} Einträge"
   },
   "home": {
     "category_action": "Kategorie",
@@ -42,8 +42,8 @@
     "ime_title": "Suchbegriff eingeben",
     "ime_subtitle": "Video oder Kanal",
     "prompt": "X zum Suchen drücken",
-    "no_results": "Keine Ergebnisse für „{}“",
-    "results_count": "„{}“ • {} Ergebnisse"
+    "no_results": "Keine Ergebnisse für \"{}\"",
+    "results_count": "\"{}\" | {} Ergebnisse"
   },
   "subscriptions": {
     "session_action": "Konto",
@@ -51,7 +51,7 @@
     "feed_load_failed": "Abos konnten nicht geladen werden",
     "current_source": "Aktuelle Quelle:\n{}",
     "session_prefix": "Konto: {}",
-    "controls": "A Abspielen • Y Infos • X Aktualisieren • R Konto",
+    "controls": "A Abspielen | Y Infos | X Aktualisieren | R Konto",
     "signed_out_title": "Anmeldung erforderlich",
     "session_dialog": {
       "load_file": "Datei laden",
@@ -80,7 +80,7 @@
     "history": "Lokaler Verlauf",
     "favorites_empty": "Keine Favoriten. L: Verlauf, R: Bereich leeren.",
     "history_empty": "Hier erscheinen abgespielte Videos. L: Favoriten, R: Verlauf leeren.",
-    "controls": "A Abspielen • X Aktualisieren • L Bereich • R Leeren • Y Playlists",
+    "controls": "A Abspielen | X Aktualisieren | L Bereich | R Leeren | Y Playlists",
     "clear_failed": "Löschen fehlgeschlagen",
     "favorites_cleared": "Favoriten gelöscht",
     "history_cleared": "Verlauf gelöscht"
@@ -195,11 +195,11 @@
     "default_title": "Videodetails",
     "no_description": "Keine Beschreibung verfügbar.",
     "status_play": "A Abspielen",
-    "status_channel": " • X Kanal",
-    "status_related": " • Y Ähnliche",
-    "status_more": " • L Mehr",
-    "status_comments": " • L Kommentare",
-    "status_favorite": " • R Favorit",
+    "status_channel": " | X Kanal",
+    "status_related": " | Y Ähnliche",
+    "status_more": " | L Mehr",
+    "status_comments": " | L Kommentare",
+    "status_favorite": " | R Favorit",
     "playback_url_failed": "Videoadresse nicht verfügbar",
     "channel_load_failed": "Kanal nicht verfügbar",
     "related_load_failed": "Ähnliche Videos nicht verfügbar",
@@ -213,7 +213,7 @@
     "favorite_removed": "Aus Favoriten entfernt"
   },
   "feed": {
-    "subtitle": "A Abspielen • Y Details • B Zurück"
+    "subtitle": "A Abspielen | Y Details | B Zurück"
   },
   "comments": {
     "title": "Kommentare",
@@ -230,7 +230,7 @@
       "playing": "WIEDERGABE",
       "volume": "VOL"
     },
-    "osd_controls": "A Pause • B Zurück • X Optionen • Y Zeitleiste • L/R 10s",
+    "osd_controls": "A Pause | B Zurück | X Optionen | Y Zeitleiste | L/R 10s",
     "osd": {
       "auto": "AUTOMATISCHE ANZEIGE",
       "locked": "ANZEIGE FIXIERT",
@@ -244,7 +244,7 @@
       "seek_buffer_limit": "GELADEN BIS {}"
     },
     "loading": {
-      "preparing_playback": "Video vorbereiten • B Zurück",
+      "preparing_playback": "Video vorbereiten | B Zurück",
       "opening_media_stream": "Stream öffnen",
       "waiting_for_mpv_load": "Player vorbereiten",
       "opening_direct_media": "Direktes Video öffnen",

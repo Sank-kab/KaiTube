@@ -20,6 +20,7 @@
 namespace newpipe {
 namespace {
 
+#if !defined(__SWITCH__) && !defined(KAITUBE_HOST_CURL)
 struct ParsedUrl {
     std::string scheme;
     std::string host;
@@ -42,6 +43,7 @@ std::optional<ParsedUrl> parse_url(const std::string& url) {
     parsed.path_and_query = match[4].str().empty() ? "/" : match[4].str();
     return parsed;
 }
+#endif
 
 #if defined(__SWITCH__) || defined(KAITUBE_HOST_CURL)
 std::atomic<bool> g_http_shutting_down{false};
@@ -99,6 +101,7 @@ bool is_transient_curl_error(CURLcode code) {
         case CURLE_PARTIAL_FILE:
         case CURLE_OPERATION_TIMEDOUT:
         case CURLE_SSL_CONNECT_ERROR:
+        case CURLE_SSL_SHUTDOWN_FAILED:
         case CURLE_GOT_NOTHING:
         case CURLE_SEND_ERROR:
         case CURLE_RECV_ERROR:
@@ -108,6 +111,13 @@ bool is_transient_curl_error(CURLcode code) {
             return true;
         default:
             return false;
+    }
+}
+
+void interruptible_backoff_ms(int total_ms) {
+    constexpr int kStepMs = 25;
+    for (int elapsed = 0; elapsed < total_ms && !is_http_cancelled(); elapsed += kStepMs) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(kStepMs, total_ms - elapsed)));
     }
 }
 
@@ -159,7 +169,7 @@ HttpResponse perform_curl_raw(
         }
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 10L);
-        curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Nintendo Switch 2; KaiTube/1.0.1)");
+        curl_easy_setopt(curl, CURLOPT_USERAGENT, "Mozilla/5.0 (Nintendo Switch 2; KaiTube/1.1.0)");
         curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
         curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
         curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
@@ -172,7 +182,12 @@ HttpResponse perform_curl_raw(
             curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_2TLS));
 #endif
         }
-        curl_easy_setopt(curl, CURLOPT_MAXCONNECTS, 12L);
+        // Keep per-thread connection cache tight so Switch 2 Horizon OS BSD socket
+        // FDs (~32-64 process-wide) are never exhausted across worker threads.
+        curl_easy_setopt(curl, CURLOPT_MAXCONNECTS, 2L);
+#ifdef CURLOPT_MAXAGE_CONN
+        curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, 30L);
+#endif
 #ifdef __SWITCH__
         curl_easy_setopt(curl, CURLOPT_CAINFO, "romfs:/certs/cacert.pem");
 #endif
@@ -195,14 +210,32 @@ HttpResponse perform_curl_raw(
         curl_slist_free_all(header_list);
 
         if (result == CURLE_OK) {
+            const bool retryable_http = (status_code == 429 || status_code >= 500);
+            if (retryable_http) {
+                // Always reset the handle after 429/5xx so a wedged HTTP/2 stream never persists.
+                g_thread_curl.close();
+                if (attempt + 1 < kMaxAttempts && !is_http_cancelled()) {
+                    force_http11 = true;
+                    logf("http: %s status=%ld retry=%d url=%s",
+                         method,
+                         status_code,
+                         attempt + 1,
+                         url.substr(0, url.find_first_of("?#")).c_str());
+                    interruptible_backoff_ms(attempt == 0 ? 150 : 300);
+                    continue;
+                }
+            }
             out.transport_ok = true;
             out.status_code = status_code;
             out.body = std::move(response_body);
             return out;
         }
 
+        // Always close the thread-local handle on ANY CURL error so wedged TLS/HTTP2
+        // connections can never poison subsequent requests on this thread.
+        g_thread_curl.close();
+
         if (result == CURLE_ABORTED_BY_CALLBACK || is_http_cancelled()) {
-            g_thread_curl.close();
             return HttpResponse{};
         }
 
@@ -213,6 +246,7 @@ HttpResponse perform_curl_raw(
                  static_cast<int>(result),
                  attempt + 1,
                  url.substr(0, url.find_first_of("?#")).c_str());
+            interruptible_backoff_ms(attempt == 0 ? 150 : 300);
             continue;
         }
 

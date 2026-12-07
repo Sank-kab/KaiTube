@@ -714,8 +714,6 @@ std::vector<HttpHeader> AuthStore::build_tv_oauth_headers(
         {"Authorization", "Bearer " + token},
         {"Content-Type", "application/json"},
         {"User-Agent", kTvUserAgent},
-        {"Origin", "https://www.youtube.com"},
-        {"X-Origin", "https://www.youtube.com"},
         {"X-Youtube-Client-Name", "7"},
         {"X-Youtube-Client-Version", kTvClientVersion},
     };

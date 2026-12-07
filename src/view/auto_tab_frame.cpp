@@ -97,7 +97,7 @@ AutoTabFrame::AutoTabFrame() {
     this->sidebar->setAxis(brls::Axis::COLUMN);
     this->sidebar->setPadding(18, 12, 24, 12);
     this->sidebar->setLineRight(1.0f);
-    this->sidebar->setLineColor(nvgRGB(26, 36, 56));
+    this->sidebar->setLineColor(brls::Application::getTheme()["color/newpipe_line"]);
 
     // Create Refresh button
     this->refreshButton = new ButtonRefresh();
@@ -746,7 +746,7 @@ const std::string autoSidebarItemInlineXML = R"xml(
             grow="1.0"
             shrink="1.0"
             fontSize="18"
-            textColor="#A8B6CE"
+            textColor="@theme/color/newpipe_text_muted"
             singleLine="true"/>
 
         <brls:Label
@@ -871,7 +871,7 @@ void AutoSidebarItem::setActive(bool active) {
             this->setBackgroundColor(this->tabItemBackgroundColor);
         }
         this->label->setTextColor(
-            this->tabStyle == AutoTabBarStyle::INLINE ? nvgRGB(168, 182, 206) : theme["brls/text"]);
+            this->tabStyle == AutoTabBarStyle::INLINE ? theme["color/newpipe_text_muted"] : theme["brls/text"]);
 
         if (this->icon->getVisibility() == brls::Visibility::VISIBLE &&
             !this->iconActivate.empty() && !this->iconDefault.empty())

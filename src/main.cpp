@@ -24,6 +24,7 @@
 #include "newpipe/runtime.hpp"
 #include "newpipe/http_client.hpp"
 #include "newpipe/settings_store.hpp"
+#include "newpipe/updater.hpp"
 #if defined(__SWITCH__)
 #include "newpipe/switch_player.hpp"
 #endif
@@ -38,22 +39,114 @@
 
 namespace {
 
+struct AccentPalette {
+    NVGcolor dark;
+    NVGcolor light;
+    NVGcolor glow;
+};
+
+AccentPalette accent_palette_for(const std::string& name) {
+    if (name == "blue") {
+        return {nvgRGB(59, 130, 246), nvgRGB(37, 99, 235), nvgRGB(96, 165, 250)};
+    }
+    if (name == "emerald") {
+        return {nvgRGB(16, 185, 129), nvgRGB(5, 150, 105), nvgRGB(52, 211, 153)};
+    }
+    if (name == "amber") {
+        return {nvgRGB(245, 158, 11), nvgRGB(217, 119, 6), nvgRGB(251, 191, 36)};
+    }
+    if (name == "violet") {
+        return {nvgRGB(139, 92, 246), nvgRGB(124, 58, 237), nvgRGB(167, 139, 250)};
+    }
+    return {nvgRGB(255, 82, 107), nvgRGB(225, 29, 72), nvgRGB(255, 133, 153)};
+}
+
 void configure_theme() {
-    brls::Application::getPlatform()->setThemeVariant(brls::ThemeVariant::DARK);
+    const auto settings = newpipe::SettingsStore::instance().settings();
+    const bool light_mode = (settings.theme_mode == "light");
+    const AccentPalette accent = accent_palette_for(settings.accent_color);
 
-    brls::Theme::getDarkTheme().addColor("color/newpipe", nvgRGB(255, 82, 107));
-    brls::Theme::getDarkTheme().addColor("color/newpipe_bg", nvgRGB(10, 15, 26));
-    brls::Theme::getDarkTheme().addColor("color/newpipe_card", nvgRGB(20, 27, 41));
-    brls::Theme::getDarkTheme().addColor("color/grey_1", nvgRGB(20, 27, 41));
-    brls::Theme::getDarkTheme().addColor("color/grey_2", nvgRGB(31, 41, 61));
-    brls::Theme::getDarkTheme().addColor("color/grey_3", nvgRGBA(160, 175, 200, 160));
+    brls::Application::getPlatform()->setThemeVariant(
+        light_mode ? brls::ThemeVariant::LIGHT : brls::ThemeVariant::DARK);
 
-    brls::Theme::getLightTheme().addColor("color/newpipe", nvgRGB(216, 67, 21));
-    brls::Theme::getLightTheme().addColor("color/newpipe_bg", nvgRGB(248, 248, 248));
-    brls::Theme::getLightTheme().addColor("color/newpipe_card", nvgRGB(255, 255, 255));
-    brls::Theme::getLightTheme().addColor("color/grey_1", nvgRGB(255, 255, 255));
-    brls::Theme::getLightTheme().addColor("color/grey_2", nvgRGB(235, 236, 238));
-    brls::Theme::getLightTheme().addColor("color/grey_3", nvgRGBA(200, 200, 200, 16));
+    auto& dark = brls::Theme::getDarkTheme();
+    dark.addColor("color/newpipe", accent.dark);
+    dark.addColor("color/newpipe_bg", nvgRGB(10, 15, 26));
+    dark.addColor("color/newpipe_header_bg", nvgRGB(7, 11, 19));
+    dark.addColor("color/newpipe_sidebar_bg", nvgRGB(8, 12, 21));
+    dark.addColor("color/newpipe_sidebar_active_bg", nvgRGB(27, 37, 58));
+    dark.addColor("color/newpipe_card", nvgRGB(20, 27, 41));
+    dark.addColor("color/newpipe_surface", nvgRGB(17, 24, 38));
+    dark.addColor("color/newpipe_thumb_bg", nvgRGB(12, 17, 28));
+    dark.addColor("color/newpipe_pill_bg", nvgRGB(26, 36, 56));
+    dark.addColor("color/newpipe_border", nvgRGB(34, 46, 68));
+    dark.addColor("color/newpipe_line", nvgRGB(26, 36, 56));
+    dark.addColor("color/newpipe_text", nvgRGB(245, 247, 252));
+    dark.addColor("color/newpipe_text_body", nvgRGB(226, 232, 245));
+    dark.addColor("color/newpipe_text_muted", nvgRGB(154, 168, 194));
+    dark.addColor("color/newpipe_text_subtle", nvgRGB(123, 139, 166));
+    dark.addColor("color/newpipe_pill_text", nvgRGB(214, 224, 245));
+    dark.addColor("color/grey_1", nvgRGB(20, 27, 41));
+    dark.addColor("color/grey_2", nvgRGB(31, 41, 61));
+    dark.addColor("color/grey_3", nvgRGBA(160, 175, 200, 160));
+    dark.addColor("brls/clear", nvgRGB(10, 15, 26));
+    dark.addColor("brls/background", nvgRGB(14, 20, 34));
+    dark.addColor("brls/accent", accent.dark);
+    dark.addColor("brls/sidebar/active_item", accent.dark);
+    dark.addColor("brls/highlight/background", nvgRGB(27, 37, 58));
+    dark.addColor("brls/highlight/color1", accent.dark);
+    dark.addColor("brls/highlight/color2", accent.glow);
+    dark.addColor("brls/button/primary_enabled_background", accent.dark);
+    dark.addColor("brls/button/primary_enabled_text", nvgRGB(255, 255, 255));
+    dark.addColor("brls/button/default_enabled_background", nvgRGB(27, 37, 58));
+    dark.addColor("brls/button/default_disabled_background", nvgRGB(20, 27, 41));
+    dark.addColor("brls/button/default_enabled_text", nvgRGB(245, 247, 252));
+    dark.addColor("brls/button/highlight_enabled_text", accent.dark);
+    dark.addColor("brls/button/enabled_border_color", nvgRGB(51, 68, 100));
+    dark.addColor("brls/list/listItem_value_color", accent.glow);
+    dark.addColor("brls/header/rectangle", accent.dark);
+    dark.addColor("brls/header/border", nvgRGB(34, 46, 68));
+    dark.addColor("brls/applet_frame/separator", nvgRGB(26, 36, 56));
+
+    auto& light = brls::Theme::getLightTheme();
+    light.addColor("color/newpipe", accent.light);
+    light.addColor("color/newpipe_bg", nvgRGB(242, 245, 250));
+    light.addColor("color/newpipe_header_bg", nvgRGB(255, 255, 255));
+    light.addColor("color/newpipe_sidebar_bg", nvgRGB(232, 238, 247));
+    light.addColor("color/newpipe_sidebar_active_bg", nvgRGB(218, 228, 245));
+    light.addColor("color/newpipe_card", nvgRGB(255, 255, 255));
+    light.addColor("color/newpipe_surface", nvgRGB(248, 250, 252));
+    light.addColor("color/newpipe_thumb_bg", nvgRGB(226, 232, 240));
+    light.addColor("color/newpipe_pill_bg", nvgRGB(226, 232, 240));
+    light.addColor("color/newpipe_border", nvgRGB(203, 213, 225));
+    light.addColor("color/newpipe_line", nvgRGB(214, 223, 236));
+    light.addColor("color/newpipe_text", nvgRGB(15, 23, 42));
+    light.addColor("color/newpipe_text_body", nvgRGB(30, 41, 59));
+    light.addColor("color/newpipe_text_muted", nvgRGB(71, 85, 105));
+    light.addColor("color/newpipe_text_subtle", nvgRGB(100, 116, 139));
+    light.addColor("color/newpipe_pill_text", nvgRGB(30, 41, 59));
+    light.addColor("color/grey_1", nvgRGB(255, 255, 255));
+    light.addColor("color/grey_2", nvgRGB(235, 238, 245));
+    light.addColor("color/grey_3", nvgRGBA(100, 116, 139, 96));
+    light.addColor("brls/clear", nvgRGB(242, 245, 250));
+    light.addColor("brls/background", nvgRGB(248, 250, 252));
+    light.addColor("brls/text", nvgRGB(15, 23, 42));
+    light.addColor("brls/accent", accent.light);
+    light.addColor("brls/sidebar/active_item", accent.light);
+    light.addColor("brls/highlight/background", nvgRGB(255, 255, 255));
+    light.addColor("brls/highlight/color1", accent.light);
+    light.addColor("brls/highlight/color2", accent.glow);
+    light.addColor("brls/button/primary_enabled_background", accent.light);
+    light.addColor("brls/button/primary_enabled_text", nvgRGB(255, 255, 255));
+    light.addColor("brls/button/default_enabled_background", nvgRGB(226, 232, 240));
+    light.addColor("brls/button/default_disabled_background", nvgRGB(241, 245, 249));
+    light.addColor("brls/button/default_enabled_text", nvgRGB(15, 23, 42));
+    light.addColor("brls/button/highlight_enabled_text", accent.light);
+    light.addColor("brls/button/enabled_border_color", nvgRGB(148, 163, 184));
+    light.addColor("brls/list/listItem_value_color", accent.light);
+    light.addColor("brls/header/rectangle", accent.light);
+    light.addColor("brls/header/border", nvgRGB(203, 213, 225));
+    light.addColor("brls/applet_frame/separator", nvgRGB(203, 213, 225));
 
     brls::getStyle().addMetric("brls/tab_frame/sidebar_width", 252);
 }
@@ -172,11 +265,9 @@ bool run_borealis_ui() {
 }  // namespace
 
 int main(int argc, char* argv[]) {
-    (void) argc;
-    (void) argv;
-
+    newpipe::set_running_nro_path(argc > 0 && argv && argv[0] ? argv[0] : "");
     newpipe::init_log();
-    newpipe::log_line("KaiTube 1.0.1 / Switch 2 SDK / audio-master + native video");
+    newpipe::log_line("KaiTube " APP_VERSION " / Switch 2 SDK / audio-master + native video");
 #ifdef __SWITCH__
     kaitubeInitAbortLog();
     if (std::freopen(KAITUBE_STDERR_LOG, "w", stderr))
@@ -228,6 +319,22 @@ int main(int argc, char* argv[]) {
             newpipe::ui_requests_cancel = false;
 
             while (active_playback.has_value()) {
+                const bool autoplay_on =
+                    newpipe::SettingsStore::instance().settings().autoplay_enabled;
+                bool autoplay_cancelled = false;
+                active_playback->next_video_title.clear();
+                active_playback->next_video_thumbnail_url.clear();
+                active_playback->next_video_thumbnail_jpeg.clear();
+                active_playback->autoplay_cancelled = nullptr;
+                if (autoplay_on) {
+                    if (const auto upcoming = newpipe::peek_next_autoplay_item(); upcoming.has_value()) {
+                        active_playback->next_video_title = upcoming->title;
+                        active_playback->next_video_thumbnail_url = upcoming->thumbnail_url;
+                        active_playback->next_video_thumbnail_jpeg =
+                            newpipe::ImageLoader::instance().cached_image(upcoming->thumbnail_url);
+                        active_playback->autoplay_cancelled = &autoplay_cancelled;
+                    }
+                }
                 newpipe::logf("main: launch player title=%s", active_playback->title.c_str());
                 std::string playback_error;
                 bool ended_naturally = false;
@@ -239,10 +346,10 @@ int main(int argc, char* argv[]) {
                     newpipe::clear_autoplay_queue();
                     break;
                 }
-                newpipe::logf("main: player finished ended_naturally=%d",
-                              ended_naturally ? 1 : 0);
+                newpipe::logf("main: player finished ended_naturally=%d autoplay_cancelled=%d",
+                              ended_naturally ? 1 : 0, autoplay_cancelled ? 1 : 0);
 
-                if (!ended_naturally ||
+                if (!ended_naturally || autoplay_cancelled ||
                     !newpipe::SettingsStore::instance().settings().autoplay_enabled) {
                     break;
                 }

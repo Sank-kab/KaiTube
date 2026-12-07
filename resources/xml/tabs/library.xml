@@ -5,7 +5,7 @@
     paddingTop="22"
     paddingLeft="36"
     paddingRight="36"
-    backgroundColor="#0A0F1A">
+    backgroundColor="@theme/color/newpipe_bg">
 
     <brls:Box
         width="auto"
@@ -14,17 +14,18 @@
         alignItems="center"
         justifyContent="spaceBetween"
         marginBottom="10">
-        <brls:Label text="@i18n/app/library" fontSize="34" textColor="#F5F7FC" singleLine="true" />
+        <brls:Label text="@i18n/app/library" fontSize="34" textColor="@theme/color/newpipe_text" singleLine="true" />
         <brls:Box
             width="auto"
             height="auto"
             cornerRadius="12"
+            clipsToBounds="true"
             paddingLeft="12"
             paddingRight="12"
             paddingTop="5"
             paddingBottom="5"
-            backgroundColor="#1A2438"
-            borderColor="#2B3B59"
+            backgroundColor="@theme/color/newpipe_pill_bg"
+            borderColor="@theme/color/newpipe_border"
             borderThickness="1">
             <brls:Label
                 id="library/status"
@@ -32,7 +33,7 @@
                 height="auto"
                 text="@i18n/app/library"
                 fontSize="14"
-                textColor="#D6E0F5"
+                textColor="@theme/color/newpipe_pill_text"
                 singleLine="true" />
         </brls:Box>
     </brls:Box>
@@ -44,7 +45,7 @@
         lineHeight="1.5"
         text="@i18n/library/controls"
         fontSize="15"
-        textColor="#9AA8C2"
+        textColor="@theme/color/newpipe_text_muted"
         marginBottom="14" />
 
     <brls:ProgressSpinner

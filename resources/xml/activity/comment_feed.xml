@@ -9,7 +9,7 @@
         paddingLeft="32"
         paddingRight="32"
         paddingBottom="18"
-        backgroundColor="#0A0F1A">
+        backgroundColor="@theme/color/newpipe_bg">
         <brls:Box
             width="auto"
             height="auto"
@@ -19,14 +19,14 @@
             marginBottom="14"
             paddingBottom="12"
             lineBottom="1"
-            lineColor="#1C263B">
+            lineColor="@theme/color/newpipe_line">
             <brls:Label
                 id="comments/title"
                 width="auto"
                 height="auto"
                 text="@i18n/comments/title"
                 fontSize="28"
-                textColor="#F5F7FC" />
+                textColor="@theme/color/newpipe_text" />
 
             <brls:Label
                 id="comments/subtitle"
@@ -34,7 +34,7 @@
                 height="auto"
                 text="@i18n/comments/subtitle"
                 fontSize="15"
-                textColor="#8A9BB8" />
+                textColor="@theme/color/newpipe_text_subtle" />
         </brls:Box>
 
         <brls:ScrollingFrame scrollingBehavior="centered"

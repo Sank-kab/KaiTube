@@ -1,7 +1,7 @@
 <brls:Box
     width="auto"
     height="auto"
-    backgroundColor="#0A0F1A">
+    backgroundColor="@theme/color/newpipe_bg">
     <brls:ScrollingFrame scrollingBehavior="centered"
         width="auto"
         height="auto"
@@ -17,16 +17,20 @@
             paddingRight="36"
             paddingBottom="36"
             paddingLeft="36">
-            <brls:Label text="@i18n/app/settings" fontSize="34" textColor="#F5F7FC" marginBottom="16" />
+            <brls:Label text="@i18n/app/settings" fontSize="34" textColor="@theme/color/newpipe_text" marginBottom="16" />
 
             <brls:Header title="@i18n/settings/sections/general" />
             <brls:SelectorCell id="settings/language"/>
+            <brls:SelectorCell id="settings/theme"/>
+            <brls:SelectorCell id="settings/accent"/>
             <brls:SelectorCell id="settings/startup_tab"/>
             <brls:BooleanCell id="settings/hide_shorts"/>
 
             <brls:Header title="@i18n/settings/sections/playback" marginTop="22" />
             <brls:SelectorCell id="settings/playback_quality"/>
             <brls:SelectorCell id="settings/playback_speed"/>
+            <brls:SelectorCell id="settings/subtitle_size"/>
+            <brls:SelectorCell id="settings/subtitle_bg"/>
             <brls:BooleanCell id="settings/sponsorblock"/>
             <brls:BooleanCell id="settings/autoplay"/>
 
@@ -34,6 +38,9 @@
             <brls:DetailCell id="settings/session"/>
 
             <brls:Header title="@i18n/settings/sections/advanced" marginTop="22" />
+            <brls:BooleanCell id="settings/check_updates"/>
+            <brls:DetailCell id="settings/app_update"/>
+            <brls:DetailCell id="settings/clear_cache"/>
             <brls:BooleanCell id="settings/debug_logging"/>
             <brls:DetailCell id="settings/reset"/>
         </brls:Box>

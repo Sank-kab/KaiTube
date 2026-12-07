@@ -44,7 +44,7 @@ private:
     bool tryGetCached(const std::string& url, std::string* out);
     void putCache(const std::string& url, const std::string& data);
 
-    static constexpr size_t kWorkerCount = 6;
+    static constexpr size_t kWorkerCount = 4;
     static constexpr size_t kMaxCacheBytes = 16 * 1024 * 1024;
 
     std::vector<std::thread> threads_;

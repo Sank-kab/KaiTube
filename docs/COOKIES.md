@@ -1,6 +1,6 @@
 # YouTube account login — TV Device Code & Firefox SD Cookie guide
 
-KaiTube 1.0.1 supports two ways to connect your YouTube account:
+KaiTube 1.1.0 supports two ways to connect your YouTube account:
 
 1. **In-App YouTube TV Login (QR / Code)** — recommended, requires no PC file transfer.
 2. **Firefox SD Cookie Import** — fallback method using `/switch/kaitube_native_auth.txt`.
@@ -47,7 +47,7 @@ Alternatively import Netscape `cookies.txt` content or supported JSON (`cookie_h
 
 1. Close KaiTube before replacing files on its SD (or transfer over FTP while closed).
 2. Copy the file to **`/switch/kaitube_native_auth.txt`**. This is the import file, not the NRO folder or the logs folder.
-3. Launch KaiTube 1.0.1. Open **Settings → Account → YouTube account → Import from SD file**.
+3. Launch KaiTube 1.1.0. Open **Settings → Account → YouTube account → Import from SD file**.
 4. Wait for the explicit import-success notification. A settings row saying **Saved** only means a session exists; it does not prove that this attempt succeeded or that YouTube accepts it.
 5. KaiTube automatically refreshes its caches and reloads the UI with your personalized feeds (and offers to delete `/switch/kaitube_native_auth.txt` after successful import).
 6. Once the saved session works, make sure `/switch/kaitube_native_auth.txt` is removed from the SD and protect/delete any unnecessary PC copies.
@@ -62,7 +62,7 @@ KaiTube stores the active session, unencrypted, in `/switch/kaitube_native_sessi
 | TV login code expired | Choose **New code** in the TV login screen and complete activation before the countdown expires. |
 | Cannot open authentication file | Check `/switch/kaitube_native_auth.txt`, spelling, file extension, and destination on the actual SD. |
 | Missing SAPISID / invalid cookie header | Re-export the full Cookie request-header value from the signed-in YouTube document. Avoid multiline headers, screenshots, incomplete JSON, or preference-only exports. |
-| Cannot save session | Confirm you are running `output/KaiTube-1.0.1.nro`. KaiTube uses atomic `.tmp`/`.bak` writes with SD replacement fallback. Check SD write access/free space; collect `auth-save` diagnostics if it persists. Do not delete the old session as a first step. |
+| Cannot save session | Confirm you are running `output/KaiTube-1.1.0.nro`. KaiTube uses atomic `.tmp`/`.bak` writes with SD replacement fallback. Check SD write access/free space; collect `auth-save` diagnostics if it persists. Do not delete the old session as a first step. |
 | YouTube rejected the saved session / `logged_out=1` | The request reached YouTube but it treated the session as signed out. Sign in again with TV OAuth or export fresh cookies using the private-window/`robots.txt` procedure above. |
 | `logged_out=0` but Home empty/wrong account | Verify the same account/channel has the expected Home on PC. Try TV OAuth or the private single-account cookie method. |
 | FileZilla drag-and-drop does nothing | Use FileZilla's local file pane: select the file → right-click → Upload, or use **Option A (In-App YouTube TV Login)** instead. |

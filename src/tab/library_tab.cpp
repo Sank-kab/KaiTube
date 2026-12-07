@@ -183,9 +183,9 @@ void LibraryTab::openAccountPlaylistsPicker() {
         std::vector<std::string> labels;
         labels.reserve(playlists.size());
         for (const auto &pl : playlists) {
-          std::string label = pl.title.empty() ? pl.id : pl.title;
+          std::string label = newpipe::sanitize_ui_text(pl.title.empty() ? pl.id : pl.title);
           if (!pl.video_count_text.empty()) {
-            label += " (" + pl.video_count_text + ")";
+            label += " (" + newpipe::sanitize_ui_text(pl.video_count_text) + ")";
           }
           labels.push_back(std::move(label));
         }

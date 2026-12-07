@@ -36,14 +36,26 @@ jobs:
             src/common/http_client.cpp src/common/ump.cpp src/common/throttling_decrypter.cpp \
             /tmp/qjs-obj/*.o -lcurl -lcrypto -lm -pthread -o /tmp/stores-settings-test
           /tmp/stores-settings-test
-          g++ -std=c++17 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party \
+          g++ -std=c++17 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party -Ivendor/quickjs \
             tests/tv_oauth_test.cpp \
             src/common/tv_oauth.cpp src/common/auth_store.cpp src/common/youtube_catalog_service.cpp \
-            src/common/settings_store.cpp src/common/http_client.cpp src/common/log.cpp \
-            -lcurl -lcrypto -pthread -o /tmp/tv-oauth-test
+            src/common/youtube_resolver.cpp src/common/ump.cpp src/common/throttling_decrypter.cpp \
+            src/common/disk_cache.cpp src/common/settings_store.cpp src/common/http_client.cpp src/common/log.cpp \
+            /tmp/qjs-obj/*.o -lcurl -lcrypto -lm -pthread -o /tmp/tv-oauth-test
           /tmp/tv-oauth-test
           g++ -std=c++17 -DKAITUBE_HOST_CURL -DKAITUBE_HAS_WEBP=1 -Itests/stubs -Iinclude -Ivendor/third_party \
             tests/image_loader_test.cpp \
-            src/common/image_loader.cpp src/common/http_client.cpp src/common/log.cpp \
+            src/common/image_loader.cpp src/common/disk_cache.cpp src/common/http_client.cpp src/common/log.cpp \
             -lwebp -lz -lcurl -pthread -o /tmp/image-loader-test
           /tmp/image-loader-test
+          g++ -std=c++17 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party \
+            tests/updater_test.cpp src/common/updater.cpp src/common/http_client.cpp src/common/log.cpp \
+            -lcurl -lcrypto -pthread -o /tmp/updater-test
+          /tmp/updater-test
+          g++ -std=c++17 -DKAITUBE_HOST_CURL -Iinclude -Ivendor/third_party -Ivendor/quickjs \
+            tests/v110_features_test.cpp \
+            src/common/settings_store.cpp src/common/disk_cache.cpp src/common/youtube_resolver.cpp \
+            src/common/youtube_catalog_service.cpp src/common/auth_store.cpp src/common/tv_oauth.cpp \
+            src/common/http_client.cpp src/common/ump.cpp src/common/throttling_decrypter.cpp src/common/log.cpp \
+            /tmp/qjs-obj/*.o -lcurl -lcrypto -lm -pthread -o /tmp/v110-features-test
+          /tmp/v110-features-test

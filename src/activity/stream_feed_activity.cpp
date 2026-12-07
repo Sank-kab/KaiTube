@@ -6,6 +6,7 @@
 #include "newpipe/log.hpp"
 #include "newpipe/playback_helper.hpp"
 #include "newpipe/runtime.hpp"
+#include "newpipe/ui_text.hpp"
 #include "view/stream_card.hpp"
 #include "view/tab_focus.hpp"
 
@@ -27,7 +28,7 @@ void StreamFeedActivity::onContentAvailable() {
     });
 
     if (this->statusLabel) {
-        this->statusLabel->setText(this->title_);
+        this->statusLabel->setText(newpipe::sanitize_ui_text(this->title_));
     }
     if (this->subtitleLabel) {
         this->subtitleLabel->setText(newpipe::tr("feed/subtitle"));

@@ -3,6 +3,7 @@
 
 #include "newpipe/image_loader.hpp"
 #include "newpipe/i18n.hpp"
+#include "newpipe/ui_text.hpp"
 
 namespace {
 
@@ -14,7 +15,7 @@ std::string truncate_utf8(const std::string& s, size_t max_chars) {
     size_t byte_pos = 0;
     while (byte_pos < s.size()) {
         if (count == max_chars) {
-            return s.substr(0, byte_pos) + "…";
+            return s.substr(0, byte_pos) + "...";
         }
         const unsigned char c = static_cast<unsigned char>(s[byte_pos]);
         size_t char_len = 1;
@@ -67,29 +68,30 @@ void StreamCard::setData(const newpipe::StreamItem& item) {
     thumbnail_load_requested_ = false;
     thumbnail_retry_attempted_ = false;
     if (titleLabel) {
-        titleLabel->setText(truncate_utf8(item.title, 54));
+        titleLabel->setText(truncate_utf8(newpipe::sanitize_ui_text(item.title), 54));
     }
     if (channelLabel) {
-        channelLabel->setText(truncate_utf8(item.channel_name, 28));
+        channelLabel->setText(truncate_utf8(newpipe::sanitize_ui_text(item.channel_name), 28));
     }
     if (badgeBox && badgeLabel) {
         if (item.is_live) {
             badgeBox->setBackgroundColor(nvgRGB(229, 57, 53));
-            badgeLabel->setText("● " + newpipe::tr("stream/live_badge"));
+            badgeLabel->setText(newpipe::tr("stream/live_badge"));
             badgeBox->setVisibility(brls::Visibility::VISIBLE);
         } else if (!item.duration_text.empty()) {
             badgeBox->setBackgroundColor(nvgRGBA(10, 15, 26, 224));
-            badgeLabel->setText(item.duration_text);
+            badgeLabel->setText(newpipe::sanitize_ui_text(item.duration_text));
             badgeBox->setVisibility(brls::Visibility::VISIBLE);
         } else {
             badgeBox->setVisibility(brls::Visibility::GONE);
         }
     }
     if (leftMetaLabel) {
-        leftMetaLabel->setText(truncate_utf8(item.view_count_text, 18));
+        leftMetaLabel->setText(truncate_utf8(newpipe::sanitize_ui_text(item.view_count_text), 18));
     }
     if (rightMetaLabel) {
-        rightMetaLabel->setText(item.is_live ? "" : truncate_utf8(item.published_text, 16));
+        rightMetaLabel->setText(
+            item.is_live ? "" : truncate_utf8(newpipe::sanitize_ui_text(item.published_text), 16));
     }
     if (thumbnail) {
         thumbnail->clear();

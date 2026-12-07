@@ -6,7 +6,7 @@
             axis="column"
             width="100%"
             height="100%"
-            backgroundColor="#0A0F1A">
+            backgroundColor="@theme/color/newpipe_bg">
         <brls:Box
                 axis="row"
                 width="auto"
@@ -15,28 +15,45 @@
                 justifyContent="spaceBetween"
                 paddingLeft="28"
                 paddingRight="28"
-                backgroundColor="#070B13"
+                backgroundColor="@theme/color/newpipe_header_bg"
                 lineBottom="1"
-                lineColor="#1A2438">
+                lineColor="@theme/color/newpipe_line">
             <brls:Box axis="row" width="auto" height="auto" alignItems="center">
                 <brls:Box
                         width="auto"
                         height="auto"
                         cornerRadius="8"
-                        paddingLeft="10"
-                        paddingRight="9"
-                        paddingTop="3"
-                        paddingBottom="3"
+                        paddingLeft="8"
+                        paddingRight="8"
+                        paddingTop="6"
+                        paddingBottom="6"
                         marginRight="12"
-                        backgroundColor="#FF526B">
-                    <brls:Label text="▶" fontSize="20" textColor="#FFFFFF" singleLine="true" />
+                        backgroundColor="@theme/color/newpipe">
+                    <SVGImage SVG="@res/svg/play_badge.svg" width="18" height="18" />
                 </brls:Box>
-                <brls:Label text="KaiTube" fontSize="28" textColor="#F5F7FC" singleLine="true" />
+                <brls:Label text="KaiTube" fontSize="28" textColor="@theme/color/newpipe_text" singleLine="true" />
             </brls:Box>
 
             <brls:Box axis="row" width="auto" height="auto" alignItems="center">
                 <brls:Box
+                        id="main/update_pill"
+                        width="auto"
+                        height="auto"
+                        visibility="gone"
+                        cornerRadius="12"
+                        clipsToBounds="true"
+                        paddingLeft="12"
+                        paddingRight="12"
+                        paddingTop="5"
+                        paddingBottom="5"
+                        marginRight="10"
+                        backgroundColor="@theme/color/newpipe">
+                    <brls:Label id="main/update_label" text="" fontSize="13" textColor="#FFFFFF" singleLine="true" />
+                </brls:Box>
+                <brls:Box
                         id="main/account_pill"
+                        axis="row"
+                        alignItems="center"
                         width="auto"
                         height="auto"
                         cornerRadius="12"
@@ -46,10 +63,18 @@
                         paddingTop="5"
                         paddingBottom="5"
                         marginRight="10"
-                        backgroundColor="#141B29"
-                        borderColor="#222E44"
+                        backgroundColor="@theme/color/newpipe_card"
+                        borderColor="@theme/color/newpipe_border"
                         borderThickness="1">
-                    <brls:Label id="main/account_label" text="" fontSize="13" textColor="#9AA8C2" singleLine="true" />
+                    <brls:Box
+                            id="main/account_dot"
+                            width="8"
+                            height="8"
+                            cornerRadius="4"
+                            marginRight="7"
+                            visibility="gone"
+                            backgroundColor="#4ADE80" />
+                    <brls:Label id="main/account_label" text="" fontSize="13" textColor="@theme/color/newpipe_text_muted" singleLine="true" />
                 </brls:Box>
                 <brls:Box
                         width="auto"
@@ -59,23 +84,23 @@
                         paddingRight="10"
                         paddingTop="5"
                         paddingBottom="5"
-                        backgroundColor="#141B29"
-                        borderColor="#222E44"
+                        backgroundColor="@theme/color/newpipe_card"
+                        borderColor="@theme/color/newpipe_border"
                         borderThickness="1">
-                    <brls:Label id="main/version_label" text="v1.0.1" fontSize="13" textColor="#8A9BB8" singleLine="true" />
+                    <brls:Label id="main/version_label" text="v1.1.0" fontSize="13" textColor="@theme/color/newpipe_text_subtle" singleLine="true" />
                 </brls:Box>
             </brls:Box>
         </brls:Box>
         <AutoTabFrame
                 id="main/tabs"
                 grow="1"
-                tabBackgroundColor="#080C15"
+                tabBackgroundColor="@theme/color/newpipe_sidebar_bg"
                 tabItemActiveTextColor="@theme/color/newpipe"
                 defaultTab="0"
                 sidebarWidth="252"
                 sidebarPosition="left"
-                tabItemActiveBackgroundColor="#1B253A"
-                backgroundColor="#0A0F1A">
+                tabItemActiveBackgroundColor="@theme/color/newpipe_sidebar_active_bg"
+                backgroundColor="@theme/color/newpipe_bg">
 
             <Tab style="inline"
                     label="@i18n/app/home"

@@ -91,6 +91,12 @@ struct CurlByteBuffer {
     std::vector<uint8_t> bytes;
 };
 
+struct ThreadHttpCleanupGuard {
+    ~ThreadHttpCleanupGuard() {
+        newpipe::cleanup_thread_http_client();
+    }
+};
+
 std::string trim(std::string value) {
     value.erase(value.begin(), std::find_if(value.begin(), value.end(), [](unsigned char ch) {
         return !std::isspace(ch);
@@ -273,6 +279,9 @@ public:
                 *request_.ended_naturally = value;
             }
         };
+        if (request_.autoplay_cancelled) {
+            *request_.autoplay_cancelled = false;
+        }
         report_eof(false);
 
         logf("player: run begin title=%s request_url=%s", request_.title.c_str(), request_.url.c_str());
@@ -318,8 +327,27 @@ public:
             source.thumbnail_jpeg = request_.thumbnail_jpeg;
             source.title = request_.title;
             source.quality = active_quality_label_;
+            source.is_live = active_is_live_;
             source.captions = active_captions_;
             source.available_heights = active_available_heights_;
+            source.chapters = active_chapters_;
+            source.available_audio_tracks = active_audio_tracks_;
+            source.selected_audio_track_id = active_selected_audio_track_id_;
+            source.storyboard = active_storyboard_;
+            source.next_video_title = active_is_live_ ? std::string() : request_.next_video_title;
+            source.next_video_thumbnail_url = active_is_live_ ? std::string() : request_.next_video_thumbnail_url;
+            source.next_video_thumbnail_jpeg = active_is_live_ ? std::string() : request_.next_video_thumbnail_jpeg;
+            if (const auto vid = YouTubeResolver::extract_video_id(request_.url)) {
+                const std::string live_vid = *vid;
+                source.fetch_live_chat_init = [live_vid]() {
+                    YouTubeCatalogService catalog;
+                    return catalog.fetch_live_chat_continuation(live_vid);
+                };
+                source.fetch_live_chat_batch = [](const std::string& continuation) {
+                    YouTubeCatalogService catalog;
+                    return catalog.fetch_live_chat(continuation);
+                };
+            }
             {
                 std::lock_guard<std::mutex> lock(sponsor_mutex_);
                 source.sponsor_segments = active_sponsor_segments_;
@@ -394,15 +422,22 @@ public:
                  playback.user_quit ? 1 : 0,
                  stream_failed ? 1 : 0);
 
-            // Handle in-player restart (quality/decoder change or resume retry).
+            // Handle in-player restart (quality/audio track change or resume retry).
             if (ok && playback.restart_at >= 0) {
                 playback.start = playback.restart_at;
-                prepare = playback.requested_height >= 0;
+                const bool quality_change = playback.requested_height >= 0;
+                const bool audio_change = !playback.requested_audio_track_id.empty();
+                prepare = quality_change || audio_change;
                 if (prepare) {
-                    if (playback.requested_height == 0) {
-                        quality_override_ = PlaybackQualityMode::BEST;
-                    } else {
-                        quality_override_ = quality_mode_for_height(playback.requested_height);
+                    if (quality_change) {
+                        if (playback.requested_height == 0) {
+                            quality_override_ = PlaybackQualityMode::BEST;
+                        } else {
+                            quality_override_ = quality_mode_for_height(playback.requested_height);
+                        }
+                    }
+                    if (audio_change) {
+                        audio_track_override_ = playback.requested_audio_track_id;
                     }
                     stop_stream_bridge();
                     stop_audio_prefetch();
@@ -450,7 +485,10 @@ public:
                 return false;
             }
 
-            report_eof(playback.ended_naturally && !playback.user_quit);
+            if (request_.autoplay_cancelled) {
+                *request_.autoplay_cancelled = playback.autoplay_cancelled;
+            }
+            report_eof(playback.ended_naturally && !playback.user_quit && !playback.autoplay_cancelled);
             return true;
         }
     }
@@ -683,7 +721,7 @@ private:
         active_hls_bitrate_ = 0;
         active_external_audio_url_ = fallback_external_audio_url_;
         active_use_ump_ = false;
-        active_is_live_ = false;
+        active_is_live_ = active_is_live_ && is_manifest_url(fallback_url_);
 
         if (!start_stream_bridge_if_needed(error)) {
             return false;
@@ -693,6 +731,8 @@ private:
     }
 
     bool prepare_stream(std::string& error) {
+        stop_stream_bridge();
+        stop_audio_prefetch();
         use_stream_bridge_ = false;
         active_local_media_path_.clear();
         audio_download_done_.store(false);
@@ -737,6 +777,7 @@ private:
                 sponsor_fetch_done_.store(false);
                 sponsor_abort_.store(false);
                 sponsor_thread_ = std::thread([this, id]() {
+                    ThreadHttpCleanupGuard http_cleanup;
                     HttpCancelScope cancel_scope(&sponsor_abort_);
                     std::vector<SponsorSegment> fetched;
                     try {
@@ -760,6 +801,7 @@ private:
         // when Settings playback_quality changes) as the single source of truth.
         YouTubeResolver resolver;
         resolver.set_quality_override(quality_override_);
+        resolver.set_audio_track_override(audio_track_override_);
         auto resolved = resolver.resolve(
             request_.url,
             error,
@@ -775,6 +817,16 @@ private:
         }
 
         active_captions_ = resolved->captions;
+        if (!resolved->chapters.empty()) {
+            active_chapters_ = resolved->chapters;
+        }
+        if (!resolved->available_audio_tracks.empty()) {
+            active_audio_tracks_ = resolved->available_audio_tracks;
+        }
+        active_selected_audio_track_id_ = resolved->selected_audio_track_id;
+        if (resolved->storyboard.has_value()) {
+            active_storyboard_ = resolved->storyboard;
+        }
         for (int h : resolved->available_heights) {
             if ((h == 360 || h == 720 || h == 1080 || h == 1440 || h == 2160)
                 && std::find(active_available_heights_.begin(), active_available_heights_.end(), h)
@@ -799,6 +851,13 @@ private:
         fallback_external_audio_url_ = resolved->fallback_external_audio_url;
         active_use_ump_ = resolved->use_ump;
         active_is_live_ = resolved->is_live;
+        if (!active_is_live_ && !resolved->playlist_body.empty()
+            && resolved->playlist_body.find("#EXTINF:") != std::string::npos
+            && resolved->playlist_body.find("#EXT-X-ENDLIST") == std::string::npos
+            && resolved->playlist_body.find("#EXT-X-PLAYLIST-TYPE:VOD") == std::string::npos) {
+            active_is_live_ = true;
+            log_line("player: fallback-detected live HLS media playlist (no EXT-X-ENDLIST)");
+        }
 
         if (!resolved->playlist_body.empty()) {
 #ifdef __SWITCH__
@@ -824,9 +883,10 @@ private:
             detail += " " + newpipe::tr("player/status/live");
         }
         set_loading_status(newpipe::tr("player/loading/opening_media_stream"), detail);
-        logf("player: resolved YouTube stream quality=%s hls_bitrate=%d",
+        logf("player: resolved YouTube stream quality=%s hls_bitrate=%d is_live=%d",
              active_quality_label_.c_str(),
-             active_hls_bitrate_);
+             active_hls_bitrate_,
+             active_is_live_ ? 1 : 0);
 
         if (!start_stream_bridge_if_needed(error)) {
             if (!prepare_cancelled_ && !fallback_url_.empty() && activate_fallback_stream(error)) {
@@ -1015,6 +1075,8 @@ private:
         curl_easy_setopt(ch, CURLOPT_TCP_NODELAY, 1L);
         curl_easy_setopt(ch, CURLOPT_BUFFERSIZE, 65536L);
         curl_easy_setopt(ch, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(ch, CURLOPT_MAXCONNECTS, 2L);
+        curl_easy_setopt(ch, CURLOPT_MAXAGE_CONN, 30L);
         curl_easy_setopt(ch, CURLOPT_HTTPHEADER, ch_headers);
         curl_easy_setopt(ch, CURLOPT_XFERINFOFUNCTION, &SwitchPlayer::on_video_chunk_progress);
         curl_easy_setopt(ch, CURLOPT_XFERINFODATA, this);
@@ -1056,6 +1118,7 @@ private:
                 }
 
                 CURLcode result = CURLE_OK;
+                curl_easy_setopt(ch, CURLOPT_FRESH_CONNECT, retry > 0 ? 1L : 0L);
                 if (active_use_ump_) {
                     std::vector<uint8_t> media_data;
                     if (perform_ump_request(
@@ -1146,6 +1209,7 @@ private:
         stream_abort_.store(false);
         last_progress_update_ = std::chrono::steady_clock::time_point{};
         stream_download_thread_ = std::thread([this]() {
+            ThreadHttpCleanupGuard http_cleanup;
             const bool is_googlevideo = contains_case_insensitive(active_url_, "googlevideo.com/videoplayback");
             const bool has_ratebypass = contains_case_insensitive(active_url_, "ratebypass=yes");
 
@@ -1193,6 +1257,8 @@ private:
                 curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
                 curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
                 curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+                curl_easy_setopt(curl, CURLOPT_MAXCONNECTS, 2L);
+                curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, 30L);
                 curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
                 curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &SwitchPlayer::on_stream_write);
                 curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
@@ -1299,6 +1365,7 @@ private:
         audio_total_bytes_ = find_query_u64(source_url, "clen").value_or(0);
         logf("player: start audio prefetch kind=split-audio url=%s", source_url.c_str());
         audio_download_thread_ = std::thread([this, source_url, source_referer, source_headers, source_ua, source_use_ump]() {
+            ThreadHttpCleanupGuard http_cleanup;
             std::string thread_audio_err;
             CURL* curl = curl_easy_init();
             if (!curl) {
@@ -1337,6 +1404,8 @@ private:
             curl_easy_setopt(curl, CURLOPT_TCP_NODELAY, 1L);
             curl_easy_setopt(curl, CURLOPT_BUFFERSIZE, 65536L);
             curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(curl, CURLOPT_MAXCONNECTS, 2L);
+            curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, 30L);
             curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &SwitchPlayer::on_audio_stream_write);
             curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
@@ -1376,6 +1445,7 @@ private:
                                 }
                             }
                             std::vector<uint8_t> media_data;
+                            curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, retry > 0 ? 1L : 0L);
                             if (perform_ump_request(
                                     curl,
                                     source_url,
@@ -1430,6 +1500,7 @@ private:
                                 }
                             }
 
+                            curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, retry > 0 ? 1L : 0L);
                             curl_easy_setopt(curl, CURLOPT_URL, chunk_url.c_str());
                             result = curl_easy_perform(curl);
                             curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
@@ -1583,6 +1654,7 @@ private:
         prepare_cancelled_ = false;
 
         prepare_thread_ = std::thread([this, fallback_mode]() {
+            ThreadHttpCleanupGuard http_cleanup;
             HttpCancelScope cancel_scope(&prepare_cancelled_);
             std::string error;
             bool ok = false;
@@ -1703,7 +1775,7 @@ private:
             const std::string status_line = prepare_cancelled_
                 ? newpipe::ui("Annullamento...")
                 : (!status_detail.empty() && status_detail != request_.title
-                    ? status_title + "  •  " + status_detail
+                    ? status_title + "  |  " + status_detail
                     : status_title);
             text->draw(request_.title, unit(32), h - unit(92), unit(24), {245, 247, 252, 255}, w - unit(64));
             if (!status_line.empty()) {
@@ -1795,8 +1867,13 @@ private:
     PlaybackRequest request_;
     SDL_Window* window_ = nullptr;
     std::optional<PlaybackQualityMode> quality_override_;
+    std::optional<std::string> audio_track_override_;
     std::vector<CaptionTrack> active_captions_;
     std::vector<int> active_available_heights_;
+    std::vector<ChapterMarker> active_chapters_;
+    std::vector<AudioTrackOption> active_audio_tracks_;
+    std::string active_selected_audio_track_id_;
+    std::optional<StoryboardSpec> active_storyboard_;
     std::vector<SponsorSegment> active_sponsor_segments_;
     mutable std::mutex sponsor_mutex_;
     std::thread sponsor_thread_;

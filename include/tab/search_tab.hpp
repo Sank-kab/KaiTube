@@ -24,6 +24,9 @@ public:
 private:
     void doSearch(const std::string& query);
     void openSuggestionsPicker(const std::string& prefix);
+    void openFiltersMenu();
+    void openFilterSubmenu(int category);
+    void updateFilterBadge();
     void loadMore();
     void buildGrid();
     brls::View* createCard(size_t idx);
@@ -31,6 +34,8 @@ private:
     void playStream(size_t index);
     void openStream(const newpipe::StreamItem& item);
 
+    BRLS_BIND(brls::Box, filterPill, "search/filter_pill");
+    BRLS_BIND(brls::Label, filterLabel, "search/filter_label");
     BRLS_BIND(brls::Label, statusLabel, "search/status");
     BRLS_BIND(brls::ProgressSpinner, spinner, "search/spinner");
     BRLS_BIND(brls::ScrollingFrame, scrollFrame, "search/scroll");
@@ -41,6 +46,7 @@ private:
     std::vector<newpipe::StreamItem> items_;
     std::string lastQuery_;
     std::string continuationToken_;
+    newpipe::SearchFilters filters_;
     newpipe::GridLoadMoreState loadMoreState_;
     bool loadingMore_ = false;
     std::atomic<bool> interactionReady_{false};

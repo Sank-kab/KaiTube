@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <regex>
 #include <utility>
 #include <vector>
 
+#include "newpipe/disk_cache.hpp"
 #include "newpipe/http_client.hpp"
 #include "newpipe/log.hpp"
 
@@ -348,6 +350,7 @@ void ImageLoader::putCache(const std::string& url, const std::string& data) {
 
 void ImageLoader::worker() {
     HttpCancelScope cancel_scope(&cancelled_);
+    ThreadHttpClientGuard http_guard;
     HttpsHttpClient client;
     logf_debug("image: worker entered");
 
@@ -355,7 +358,13 @@ void ImageLoader::worker() {
         std::string url;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this]() { return !running_.load() || !queue_.empty(); });
+            if (!cv_.wait_for(lock, std::chrono::seconds(10),
+                              [this]() { return !running_.load() || !queue_.empty(); })) {
+                // Release idle keep-alive sockets so Switch 2 BSD socket pool stays lean.
+                lock.unlock();
+                cleanup_thread_http_client();
+                continue;
+            }
             if (!running_.load()) {
                 break;
             }
@@ -370,6 +379,11 @@ void ImageLoader::worker() {
         std::string result_bytes;
         if (tryGetCached(url, &result_bytes)) {
             logf_debug("image: cache hit (worker) %s bytes=%zu", url.c_str(), result_bytes.size());
+        } else if (auto disk_bytes = disk_cache_get("thumb", url, 7ULL * 86400ULL);
+                   disk_bytes.has_value() && is_supported_image_bytes(*disk_bytes)) {
+            logf_debug("image: disk cache hit %s bytes=%zu", url.c_str(), disk_bytes->size());
+            putCache(url, *disk_bytes);
+            result_bytes = std::move(*disk_bytes);
         } else {
             const auto candidates = build_image_candidate_urls(url);
             for (const auto& candidate : candidates) {
@@ -398,6 +412,7 @@ void ImageLoader::worker() {
                 if (!cancelled_.load() && running_.load() && !usable.empty()) {
                     logf_debug("image: fetched %s bytes=%zu", candidate.c_str(), usable.size());
                     putCache(url, usable);
+                    disk_cache_put("thumb", url, usable);
                     result_bytes = std::move(usable);
                 }
                 break;

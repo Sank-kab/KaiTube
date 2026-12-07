@@ -148,6 +148,34 @@ double sanitize_playback_speed(double value) {
     return 1.0;
 }
 
+std::string sanitize_theme_mode(std::string value) {
+    if (value == "light") {
+        return "light";
+    }
+    return "dark";
+}
+
+std::string sanitize_accent_color(std::string value) {
+    for (const char* allowed : {"coral", "blue", "emerald", "amber", "violet"}) {
+        if (value == allowed) {
+            return value;
+        }
+    }
+    return "coral";
+}
+
+int sanitize_subtitle_size(int value) {
+    if (value < 0) return 0;
+    if (value > 2) return 2;
+    return value;
+}
+
+int sanitize_subtitle_bg_opacity(int value) {
+    if (value < 0) return 0;
+    if (value > 3) return 3;
+    return value;
+}
+
 json serialize_settings(const AppSettings& settings) {
     return {
         {"language", settings.language},
@@ -160,6 +188,11 @@ json serialize_settings(const AppSettings& settings) {
         {"sponsorblock_enabled", settings.sponsorblock_enabled},
         {"autoplay_enabled", settings.autoplay_enabled},
         {"debug_logging", settings.debug_logging},
+        {"theme_mode", settings.theme_mode},
+        {"accent_color", settings.accent_color},
+        {"subtitle_size", settings.subtitle_size},
+        {"subtitle_bg_opacity", settings.subtitle_bg_opacity},
+        {"check_updates_enabled", settings.check_updates_enabled},
     };
 }
 
@@ -183,6 +216,20 @@ AppSettings deserialize_settings(const json& root) {
     settings.sponsorblock_enabled = root.value("sponsorblock_enabled", true);
     settings.autoplay_enabled = root.value("autoplay_enabled", false);
     settings.debug_logging = root.value("debug_logging", false);
+    settings.theme_mode = sanitize_theme_mode(get_string(root, "theme_mode"));
+    settings.accent_color = sanitize_accent_color(get_string(root, "accent_color"));
+    settings.subtitle_size = sanitize_subtitle_size(
+        (root.contains("subtitle_size") && root.at("subtitle_size").is_number_integer())
+            ? root.at("subtitle_size").get<int>()
+            : 1);
+    settings.subtitle_bg_opacity = sanitize_subtitle_bg_opacity(
+        (root.contains("subtitle_bg_opacity") && root.at("subtitle_bg_opacity").is_number_integer())
+            ? root.at("subtitle_bg_opacity").get<int>()
+            : 2);
+    settings.check_updates_enabled =
+        (root.contains("check_updates_enabled") && root.at("check_updates_enabled").is_boolean())
+            ? root.at("check_updates_enabled").get<bool>()
+            : true;
     return settings;
 }
 
@@ -405,6 +452,71 @@ bool SettingsStore::update_debug_logging(bool enabled, std::string* error_messag
         this->settings_.debug_logging = enabled;
     }
     set_debug_logging(enabled);
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_theme_mode(const std::string& theme_mode, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.theme_mode = sanitize_theme_mode(theme_mode);
+    }
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_accent_color(const std::string& accent_color, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.accent_color = sanitize_accent_color(accent_color);
+    }
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_subtitle_size(int subtitle_size, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.subtitle_size = sanitize_subtitle_size(subtitle_size);
+    }
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_subtitle_bg_opacity(int subtitle_bg_opacity, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.subtitle_bg_opacity = sanitize_subtitle_bg_opacity(subtitle_bg_opacity);
+    }
+
+    return this->persist(error_message);
+}
+
+bool SettingsStore::update_check_updates_enabled(bool enabled, std::string* error_message) {
+    if (!this->ensure_loaded(error_message)) {
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(this->mutex_);
+        this->settings_.check_updates_enabled = enabled;
+    }
 
     return this->persist(error_message);
 }

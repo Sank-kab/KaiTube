@@ -19,7 +19,9 @@
 #include <vector>
 
 #include "nlohmann/json.hpp"
+#include "newpipe/disk_cache.hpp"
 #include "newpipe/log.hpp"
+#include "newpipe/youtube_resolver.hpp"
 
 #ifdef __SWITCH__
 #include <switch.h>
@@ -34,6 +36,13 @@ constexpr const char* kSearchApiUrl = "https://www.youtube.com/youtubei/v1/searc
 constexpr const char* kBrowseApiUrl = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false";
 constexpr const char* kPlayerApiUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 constexpr const char* kNextApiUrl = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
+constexpr const char* kLikeApiUrl = "https://www.youtube.com/youtubei/v1/like/like?prettyPrint=false";
+constexpr const char* kRemoveLikeApiUrl = "https://www.youtube.com/youtubei/v1/like/removelike?prettyPrint=false";
+constexpr const char* kSubscribeApiUrl = "https://www.youtube.com/youtubei/v1/subscription/subscribe?prettyPrint=false";
+constexpr const char* kUnsubscribeApiUrl = "https://www.youtube.com/youtubei/v1/subscription/unsubscribe?prettyPrint=false";
+constexpr const char* kEditPlaylistApiUrl = "https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false";
+constexpr const char* kFeedbackApiUrl = "https://www.youtube.com/youtubei/v1/feedback?prettyPrint=false";
+constexpr const char* kLiveChatApiUrl = "https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?prettyPrint=false";
 constexpr const char* kChannelFeedUrlPrefix = "https://www.youtube.com/feeds/videos.xml?channel_id=";
 constexpr const char* kSuggestionsUrlPrefix =
     "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt";
@@ -172,6 +181,7 @@ struct SharedCatalogCache {
     std::unordered_map<std::string, CachedValue<CommentPage>> comments;
     std::unordered_map<std::string, CachedValue<std::vector<PlaylistSummary>>> account_playlists;
     std::unordered_map<std::string, CachedValue<std::vector<SponsorSegment>>> sponsor_segments;
+    std::unordered_set<std::string> home_disk_keys;
 };
 
 SharedCatalogCache& shared_cache() {
@@ -845,6 +855,389 @@ void parse_lockup_metadata_rows(
     }
 }
 
+void extract_feedback_tokens(const json& node, StreamItem& item) {
+    if (!node.is_object()) {
+        return;
+    }
+
+    auto assign_token = [&](const std::string& token, const std::string& icon_type, const std::string& label_text) {
+        if (token.empty()) {
+            return;
+        }
+        const std::string icon_lower = to_lower(icon_type);
+        const std::string text_lower = to_lower(label_text);
+        const bool is_dont_recommend =
+            icon_lower.find("block") != std::string::npos
+            || icon_lower.find("do_not_disturb") != std::string::npos
+            || icon_lower.find("not_recommend") != std::string::npos
+            || text_lower.find("recommend") != std::string::npos
+            || text_lower.find("consigliare") != std::string::npos
+            || text_lower.find("channel") != std::string::npos
+            || text_lower.find("canale") != std::string::npos;
+        const bool is_not_interested =
+            icon_lower.find("not_interested") != std::string::npos
+            || icon_lower.find("remove") != std::string::npos
+            || text_lower.find("not interested") != std::string::npos
+            || text_lower.find("non mi interessa") != std::string::npos;
+
+        if (is_dont_recommend && item.feedback_dont_recommend_token.empty()) {
+            item.feedback_dont_recommend_token = token;
+        } else if (is_not_interested && item.feedback_not_interested_token.empty()) {
+            item.feedback_not_interested_token = token;
+        } else if (item.feedback_not_interested_token.empty()) {
+            item.feedback_not_interested_token = token;
+        } else if (item.feedback_dont_recommend_token.empty() && token != item.feedback_not_interested_token) {
+            item.feedback_dont_recommend_token = token;
+        }
+    };
+
+    const auto inspect_menu_items = [&](const json& items) {
+        if (!items.is_array()) {
+            return;
+        }
+        for (const auto& entry : items) {
+            if (!entry.is_object()) {
+                continue;
+            }
+            if (entry.contains("menuServiceItemRenderer") && entry.at("menuServiceItemRenderer").is_object()) {
+                const auto& r = entry.at("menuServiceItemRenderer");
+                const std::string token = get_string(
+                    r.value("serviceEndpoint", json::object()).value("feedbackEndpoint", json::object()),
+                    "feedbackToken");
+                const std::string icon = get_string(r.value("icon", json::object()), "iconType");
+                const std::string label = get_text(r.value("text", json::object()));
+                assign_token(token, icon, label);
+            }
+            if (entry.contains("listItemViewModel") && entry.at("listItemViewModel").is_object()) {
+                const auto& vm = entry.at("listItemViewModel");
+                const std::string token = get_string(
+                    vm.value("rendererContext", json::object())
+                        .value("commandContext", json::object())
+                        .value("onTap", json::object())
+                        .value("innertubeCommand", json::object())
+                        .value("feedbackEndpoint", json::object()),
+                    "feedbackToken");
+                const std::string label = get_text(vm.value("title", json::object()));
+                assign_token(token, {}, label);
+            }
+        }
+    };
+
+    if (node.contains("menu") && node.at("menu").is_object()) {
+        inspect_menu_items(node.at("menu").value("menuRenderer", json::object()).value("items", json::array()));
+    }
+    if (node.contains("overflowMenu") && node.at("overflowMenu").is_object()) {
+        inspect_menu_items(node.at("overflowMenu").value("menuRenderer", json::object()).value("items", json::array()));
+    }
+}
+
+std::string serialize_home_feed_snapshot(const HomeFeed& feed) {
+    json items_json = json::array();
+    for (const auto& it : feed.items) {
+        items_json.push_back({
+            {"id", it.id},
+            {"url", it.url},
+            {"title", it.title},
+            {"channel_name", it.channel_name},
+            {"channel_url", it.channel_url},
+            {"channel_id", it.channel_id},
+            {"thumbnail_url", it.thumbnail_url},
+            {"duration_text", it.duration_text},
+            {"view_count_text", it.view_count_text},
+            {"published_text", it.published_text},
+            {"feedback_not_interested_token", it.feedback_not_interested_token},
+            {"feedback_dont_recommend_token", it.feedback_dont_recommend_token},
+            {"is_live", it.is_live},
+        });
+    }
+    json root = {
+        {"kiosk_id", feed.kiosk.id},
+        {"kiosk_title", feed.kiosk.title},
+        {"continuation_token", feed.continuation_token},
+        {"items", std::move(items_json)},
+    };
+    return root.dump();
+}
+
+std::optional<HomeFeed> deserialize_home_feed_snapshot(const std::string& raw) {
+    const json root = json::parse(raw, nullptr, false);
+    if (root.is_discarded() || !root.is_object() || !root.contains("items") || !root.at("items").is_array()) {
+        return std::nullopt;
+    }
+    HomeFeed feed;
+    feed.kiosk.id = get_string(root, "kiosk_id");
+    feed.kiosk.title = get_string(root, "kiosk_title");
+    feed.continuation_token = get_string(root, "continuation_token");
+    for (const auto& entry : root.at("items")) {
+        if (!entry.is_object()) continue;
+        StreamItem item;
+        item.id = get_string(entry, "id");
+        item.url = get_string(entry, "url");
+        item.title = get_string(entry, "title");
+        item.channel_name = get_string(entry, "channel_name");
+        item.channel_url = get_string(entry, "channel_url");
+        item.channel_id = get_string(entry, "channel_id");
+        item.thumbnail_url = get_string(entry, "thumbnail_url");
+        item.duration_text = get_string(entry, "duration_text");
+        item.view_count_text = get_string(entry, "view_count_text");
+        item.published_text = get_string(entry, "published_text");
+        item.feedback_not_interested_token = get_string(entry, "feedback_not_interested_token");
+        item.feedback_dont_recommend_token = get_string(entry, "feedback_dont_recommend_token");
+        item.is_live = entry.value("is_live", false);
+        if (!item.id.empty() && !item.title.empty()) {
+            feed.items.push_back(std::move(item));
+        }
+    }
+    if (feed.items.empty()) {
+        return std::nullopt;
+    }
+    return feed;
+}
+
+std::string base64_encode_bytes(const std::vector<uint8_t>& bytes) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((bytes.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 2 < bytes.size()) {
+        const uint32_t n = (static_cast<uint32_t>(bytes[i]) << 16U)
+            | (static_cast<uint32_t>(bytes[i + 1]) << 8U)
+            | static_cast<uint32_t>(bytes[i + 2]);
+        out.push_back(kAlphabet[(n >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 12U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 6U) & 0x3FU]);
+        out.push_back(kAlphabet[n & 0x3FU]);
+        i += 3;
+    }
+    if (i < bytes.size()) {
+        uint32_t n = static_cast<uint32_t>(bytes[i]) << 16U;
+        if (i + 1 < bytes.size()) {
+            n |= static_cast<uint32_t>(bytes[i + 1]) << 8U;
+        }
+        out.push_back(kAlphabet[(n >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(n >> 12U) & 0x3FU]);
+        out.push_back((i + 1 < bytes.size()) ? kAlphabet[(n >> 6U) & 0x3FU] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+void pb_write_varint(std::vector<uint8_t>& buf, uint64_t val) {
+    while (val >= 0x80ULL) {
+        buf.push_back(static_cast<uint8_t>((val & 0x7FULL) | 0x80ULL));
+        val >>= 7U;
+    }
+    buf.push_back(static_cast<uint8_t>(val));
+}
+
+void pb_write_field_varint(std::vector<uint8_t>& buf, uint32_t field_number, uint64_t val) {
+    pb_write_varint(buf, (static_cast<uint64_t>(field_number) << 3U) | 0ULL);
+    pb_write_varint(buf, val);
+}
+
+void pb_write_field_bytes(std::vector<uint8_t>& buf, uint32_t field_number, const std::vector<uint8_t>& payload) {
+    pb_write_varint(buf, (static_cast<uint64_t>(field_number) << 3U) | 2ULL);
+    pb_write_varint(buf, payload.size());
+    buf.insert(buf.end(), payload.begin(), payload.end());
+}
+
+std::string get_chat_message_text(const json& node) {
+    if (!node.is_object()) {
+        return get_text(node);
+    }
+    if (node.contains("runs") && node.at("runs").is_array()) {
+        std::string out;
+        for (const auto& run : node.at("runs")) {
+            if (!run.is_object()) continue;
+            const std::string text = get_string(run, "text");
+            if (!text.empty()) {
+                out += text;
+            } else if (run.contains("emoji") && run.at("emoji").is_object()) {
+                const auto& emoji = run.at("emoji");
+                const auto shortcuts = emoji.value("shortcuts", json::array());
+                if (shortcuts.is_array() && !shortcuts.empty() && shortcuts.front().is_string()) {
+                    out += shortcuts.front().get<std::string>();
+                } else {
+                    const std::string emoji_id = get_string(emoji, "emojiId");
+                    if (!emoji_id.empty()) {
+                        out += emoji_id;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    return get_text(node);
+}
+
+void extract_next_metadata(const json& root, StreamDetail& detail) {
+    std::vector<ChapterMarker> structured_chapters;
+    bool saw_liked = false;
+    bool saw_subscribed = false;
+
+    const auto walk = [&](const auto& self, const json& node) -> void {
+        if (node.is_object()) {
+            if (node.contains("chapterRenderer") && node.at("chapterRenderer").is_object()) {
+                const auto& ch = node.at("chapterRenderer");
+                const std::string title = get_text(ch.value("title", json::object()));
+                double start_sec = -1.0;
+                if (ch.contains("timeRangeStartMillis") && ch.at("timeRangeStartMillis").is_number()) {
+                    start_sec = ch.at("timeRangeStartMillis").get<double>() / 1000.0;
+                } else if (ch.contains("timeRangeStartMillis") && ch.at("timeRangeStartMillis").is_string()) {
+                    try {
+                        start_sec = std::stod(ch.at("timeRangeStartMillis").get<std::string>()) / 1000.0;
+                    } catch (...) {
+                    }
+                }
+                if (!title.empty() && start_sec >= 0.0) {
+                    structured_chapters.push_back(ChapterMarker{title, start_sec});
+                }
+            }
+            if (node.contains("macroMarkersListItemRenderer") && node.at("macroMarkersListItemRenderer").is_object()) {
+                const auto& m = node.at("macroMarkersListItemRenderer");
+                const std::string title = get_text(m.value("title", json::object()));
+                const auto watch_ep = m.value("onTap", json::object()).value("watchEndpoint", json::object());
+                double start_sec = -1.0;
+                if (watch_ep.contains("startTimeSeconds") && watch_ep.at("startTimeSeconds").is_number()) {
+                    start_sec = watch_ep.at("startTimeSeconds").get<double>();
+                } else {
+                    const std::string time_desc = get_text(m.value("timeDescription", json::object()));
+                    const int sec = parse_duration_seconds(time_desc);
+                    if (sec >= 0) start_sec = static_cast<double>(sec);
+                }
+                if (!title.empty() && start_sec >= 0.0) {
+                    structured_chapters.push_back(ChapterMarker{title, start_sec});
+                }
+            }
+
+            if (!saw_liked && node.contains("segmentedLikeDislikeButtonViewModel")
+                && node.at("segmentedLikeDislikeButtonViewModel").is_object()) {
+                const auto& vm = node.at("segmentedLikeDislikeButtonViewModel");
+                const auto& toggle = vm.value("likeButtonViewModel", json::object())
+                                         .value("likeButtonViewModel", json::object())
+                                         .value("toggleButtonViewModel", json::object())
+                                         .value("toggleButtonViewModel", json::object());
+                if (toggle.contains("isToggled") && toggle.at("isToggled").is_boolean()) {
+                    detail.is_liked = toggle.at("isToggled").get<bool>();
+                    saw_liked = true;
+                }
+            }
+            if (!saw_liked && node.contains("likeStatus") && node.at("likeStatus").is_string()) {
+                detail.is_liked = (node.at("likeStatus").get<std::string>() == "LIKE");
+                saw_liked = true;
+            }
+            if (!saw_liked && node.contains("segmentedLikeDislikeButtonRenderer")
+                && node.at("segmentedLikeDislikeButtonRenderer").is_object()) {
+                const auto& toggle = node.at("segmentedLikeDislikeButtonRenderer")
+                                         .value("likeButton", json::object())
+                                         .value("toggleButtonRenderer", json::object());
+                if (toggle.contains("isToggled") && toggle.at("isToggled").is_boolean()) {
+                    detail.is_liked = toggle.at("isToggled").get<bool>();
+                    saw_liked = true;
+                }
+            }
+            if (!saw_liked && node.contains("toggleButtonRenderer")
+                && node.at("toggleButtonRenderer").is_object()) {
+                const auto& toggle = node.at("toggleButtonRenderer");
+                const std::string icon_type = get_string(toggle.value("defaultIcon", json::object()), "iconType");
+                const bool is_like_btn = (icon_type == "LIKE" || icon_type == "LIKE_FILLED")
+                    || toggle.value("defaultServiceEndpoint", json::object()).contains("likeEndpoint")
+                    || toggle.value("toggledServiceEndpoint", json::object()).contains("likeEndpoint");
+                if (is_like_btn && toggle.contains("isToggled") && toggle.at("isToggled").is_boolean()) {
+                    detail.is_liked = toggle.at("isToggled").get<bool>();
+                    saw_liked = true;
+                }
+            }
+
+            if (node.contains("subscribeButtonRenderer")
+                && node.at("subscribeButtonRenderer").is_object()) {
+                const auto& sub = node.at("subscribeButtonRenderer");
+                if (!saw_subscribed && sub.contains("subscribed") && sub.at("subscribed").is_boolean()) {
+                    detail.is_subscribed = sub.at("subscribed").get<bool>();
+                    saw_subscribed = true;
+                }
+                if (detail.channel_id.empty()) {
+                    const std::string cid = get_string(sub, "channelId");
+                    if (!cid.empty()) {
+                        detail.channel_id = cid;
+                        detail.item.channel_id = cid;
+                    }
+                }
+            }
+            if (node.contains("subscribeButtonViewModel")
+                && node.at("subscribeButtonViewModel").is_object()) {
+                const auto& sub = node.at("subscribeButtonViewModel");
+                if (!saw_subscribed && sub.contains("subscribeButtonContent") && sub.at("subscribeButtonContent").is_object()
+                    && sub.at("subscribeButtonContent").contains("subscribed")
+                    && sub.at("subscribeButtonContent").at("subscribed").is_boolean()) {
+                    detail.is_subscribed = sub.at("subscribeButtonContent").at("subscribed").get<bool>();
+                    saw_subscribed = true;
+                }
+                if (detail.channel_id.empty()) {
+                    const std::string cid = get_string(sub, "channelId");
+                    if (!cid.empty()) {
+                        detail.channel_id = cid;
+                        detail.item.channel_id = cid;
+                    }
+                }
+            }
+            if (!saw_subscribed && node.contains("subscriptionStateEntity")
+                && node.at("subscriptionStateEntity").is_object()
+                && node.at("subscriptionStateEntity").contains("subscribed")
+                && node.at("subscriptionStateEntity").at("subscribed").is_boolean()) {
+                detail.is_subscribed = node.at("subscriptionStateEntity").at("subscribed").get<bool>();
+                saw_subscribed = true;
+            }
+            if (node.contains("videoOwnerRenderer") && node.at("videoOwnerRenderer").is_object()) {
+                const auto& owner = node.at("videoOwnerRenderer");
+                if (detail.channel_subscriber_count_text.empty()) {
+                    detail.channel_subscriber_count_text = get_text(owner.value("subscriberCountText", json::object()));
+                }
+                if (detail.channel_id.empty()) {
+                    std::string cid = get_string(
+                        owner.value("navigationEndpoint", json::object()).value("browseEndpoint", json::object()),
+                        "browseId");
+                    if (cid.empty()) {
+                        cid = get_channel_id(owner.value("title", json::object()));
+                    }
+                    if (!cid.empty()) {
+                        detail.channel_id = cid;
+                        detail.item.channel_id = cid;
+                    }
+                }
+            }
+
+            for (const auto& entry : node.items()) {
+                self(self, entry.value());
+            }
+            return;
+        }
+        if (node.is_array()) {
+            for (const auto& child : node) {
+                self(self, child);
+            }
+        }
+    };
+    walk(walk, root);
+
+    if (!structured_chapters.empty()) {
+        std::stable_sort(structured_chapters.begin(), structured_chapters.end(),
+                         [](const ChapterMarker& a, const ChapterMarker& b) {
+                             return a.start_seconds < b.start_seconds;
+                         });
+        std::vector<ChapterMarker> deduped;
+        for (auto& ch : structured_chapters) {
+            if (deduped.empty() || ch.start_seconds > deduped.back().start_seconds + 0.5) {
+                deduped.push_back(std::move(ch));
+            }
+        }
+        if (!deduped.empty()) {
+            detail.chapters = std::move(deduped);
+        }
+    }
+}
+
 std::optional<StreamItem> parse_lockup_stream_item(const json& lockup, bool allow_short_videos) {
     if (!lockup.is_object()) {
         return std::nullopt;
@@ -918,6 +1311,11 @@ std::optional<StreamItem> parse_lockup_stream_item(const json& lockup, bool allo
         return std::nullopt;
     }
 
+    extract_feedback_tokens(lockup, item);
+    if (item.feedback_not_interested_token.empty() && item.feedback_dont_recommend_token.empty()) {
+        extract_feedback_tokens(metadata, item);
+    }
+
     const int duration_seconds = parse_duration_seconds(item.duration_text);
     if (!allow_short_videos && !item.is_live && duration_seconds > 0 && duration_seconds < 120) {
         return std::nullopt;
@@ -975,6 +1373,8 @@ std::optional<StreamItem> parse_stream_item(const json& renderer, bool allow_sho
     if (item.title.empty()) {
         return std::nullopt;
     }
+
+    extract_feedback_tokens(renderer, item);
 
     const int duration_seconds = parse_duration_seconds(item.duration_text);
     if (!allow_short_videos && !item.is_live && duration_seconds > 0 && duration_seconds < 120) {
@@ -1115,6 +1515,8 @@ std::optional<StreamItem> parse_tile_stream_item(const json& tile, bool allow_sh
     if (item.title.empty()) {
         return std::nullopt;
     }
+
+    extract_feedback_tokens(tile, item);
 
     const int duration_seconds = parse_duration_seconds(item.duration_text);
     if (!allow_short_videos && !item.is_live && duration_seconds > 0 && duration_seconds < 120) {
@@ -1810,6 +2212,10 @@ void YouTubeCatalogService::invalidate_all_caches() {
     cache.comments.clear();
     cache.account_playlists.clear();
     cache.sponsor_segments.clear();
+    for (const auto& disk_key : cache.home_disk_keys) {
+        disk_cache_remove("home", disk_key);
+    }
+    cache.home_disk_keys.clear();
 }
 
 bool YouTubeCatalogService::load_auth_session(std::string* error_message) {
@@ -1952,16 +2358,39 @@ std::optional<HomeFeed> YouTubeCatalogService::get_home_feed(
     if (kiosk_id == "recommended") {
         const std::string pub_cache_key =
             cache_key_with_locale("public_recommended", locale, settings.hide_short_videos);
+        const bool use_disk_snapshot = (client_ == &owned_client_);
         if (force_refresh) {
             auto& cache = shared_cache();
             std::lock_guard<std::mutex> lock(cache.mutex);
             cache.home_feeds.erase(pub_cache_key);
+            if (use_disk_snapshot) {
+                disk_cache_remove("home", pub_cache_key);
+            }
         } else {
-            auto& cache = shared_cache();
-            std::lock_guard<std::mutex> lock(cache.mutex);
-            if (auto hit = cache_get_locked(cache.home_feeds, pub_cache_key, kFeedCacheTtl)) {
-                error_message_.clear();
-                return hit;
+            {
+                auto& cache = shared_cache();
+                std::lock_guard<std::mutex> lock(cache.mutex);
+                if (auto hit = cache_get_locked(cache.home_feeds, pub_cache_key, kFeedCacheTtl)) {
+                    error_message_.clear();
+                    return hit;
+                }
+            }
+            if (use_disk_snapshot) {
+                if (auto disk_raw = disk_cache_get("home", pub_cache_key, 900ULL); disk_raw.has_value()) {
+                    if (auto disk_feed = deserialize_home_feed_snapshot(*disk_raw); disk_feed.has_value()) {
+                        this->cache_stream_details(disk_feed->items);
+                        {
+                            auto& cache = shared_cache();
+                            std::lock_guard<std::mutex> lock(cache.mutex);
+                            cache_put_locked(cache.home_feeds, pub_cache_key, *disk_feed);
+                            cache.home_disk_keys.insert(pub_cache_key);
+                        }
+                        error_message_.clear();
+                        logf("youtube: cold-start home disk cache hit key=%s items=%zu",
+                             pub_cache_key.c_str(), disk_feed->items.size());
+                        return disk_feed;
+                    }
+                }
             }
         }
 
@@ -1984,6 +2413,12 @@ std::optional<HomeFeed> YouTubeCatalogService::get_home_feed(
                         auto& cache = shared_cache();
                         std::lock_guard<std::mutex> lock(cache.mutex);
                         cache_put_locked(cache.home_feeds, pub_cache_key, feed);
+                        if (use_disk_snapshot) {
+                            cache.home_disk_keys.insert(pub_cache_key);
+                        }
+                    }
+                    if (use_disk_snapshot) {
+                        disk_cache_put("home", pub_cache_key, serialize_home_feed_snapshot(feed));
                     }
                     error_message_.clear();
                     return feed;
@@ -2021,6 +2456,8 @@ std::optional<HomeFeed> YouTubeCatalogService::fetch_authenticated_browse_feed(
     const AppSettings settings = SettingsStore::instance().settings();
     const LocaleProfile locale = current_locale_profile(settings);
     const std::string cache_key = cache_key_with_locale(browse_id, locale, !allow_short_videos);
+    const bool use_home_disk_snapshot = (browse_id == "FEwhat_to_watch" && client_ == &owned_client_);
+    const std::string auth_disk_key = "auth|" + cache_key;
 
     std::string saved_reload_token;
     std::optional<HomeFeed> previous_snapshot;
@@ -2028,6 +2465,9 @@ std::optional<HomeFeed> YouTubeCatalogService::fetch_authenticated_browse_feed(
         auto& cache = shared_cache();
         std::lock_guard<std::mutex> lock(cache.mutex);
         cache.auth_browse_feeds.erase(cache_key);
+        if (use_home_disk_snapshot) {
+            disk_cache_remove("home", auth_disk_key);
+        }
         if (auto rt_it = cache.auth_reload_tokens.find(cache_key); rt_it != cache.auth_reload_tokens.end()) {
             saved_reload_token = rt_it->second;
             cache.auth_reload_tokens.erase(rt_it);
@@ -2037,11 +2477,30 @@ std::optional<HomeFeed> YouTubeCatalogService::fetch_authenticated_browse_feed(
             previous_snapshot = prev_it->second;
         }
     } else {
-        auto& cache = shared_cache();
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        if (auto hit = cache_get_locked(cache.auth_browse_feeds, cache_key, kFeedCacheTtl)) {
-            this->error_message_.clear();
-            return hit;
+        {
+            auto& cache = shared_cache();
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            if (auto hit = cache_get_locked(cache.auth_browse_feeds, cache_key, kFeedCacheTtl)) {
+                this->error_message_.clear();
+                return hit;
+            }
+        }
+        if (use_home_disk_snapshot && this->auth_store_->has_session()) {
+            if (auto disk_raw = disk_cache_get("home", auth_disk_key, 900ULL); disk_raw.has_value()) {
+                if (auto disk_feed = deserialize_home_feed_snapshot(*disk_raw); disk_feed.has_value()) {
+                    this->cache_stream_details(disk_feed->items);
+                    {
+                        auto& cache = shared_cache();
+                        std::lock_guard<std::mutex> lock(cache.mutex);
+                        cache_put_locked(cache.auth_browse_feeds, cache_key, *disk_feed);
+                        cache.last_auth_browse_snapshots[cache_key] = *disk_feed;
+                        cache.home_disk_keys.insert(auth_disk_key);
+                    }
+                    this->error_message_.clear();
+                    logf("auth-feed: cold-start home disk cache hit items=%zu", disk_feed->items.size());
+                    return disk_feed;
+                }
+            }
         }
     }
 
@@ -2276,6 +2735,12 @@ std::optional<HomeFeed> YouTubeCatalogService::fetch_authenticated_browse_feed(
         if (!fresh_reload_token.empty()) {
             cache.auth_reload_tokens[cache_key] = fresh_reload_token;
         }
+        if (use_home_disk_snapshot) {
+            cache.home_disk_keys.insert(auth_disk_key);
+        }
+    }
+    if (use_home_disk_snapshot) {
+        disk_cache_put("home", auth_disk_key, serialize_home_feed_snapshot(feed));
     }
     this->error_message_.clear();
     logf("youtube: authenticated browse id=%s items=%zu next=%d",
@@ -2483,6 +2948,12 @@ std::optional<StreamDetail> YouTubeCatalogService::fetch_stream_detail_from_play
     if (detail.item.channel_id.empty()) {
         detail.item.channel_id = get_string(video_details, "channelId");
     }
+    if (detail.item.channel_id.empty()) {
+        detail.item.channel_id = get_string(microformat, "externalChannelId");
+    }
+    if (detail.item.channel_id.empty() && !detail.item.channel_url.empty()) {
+        detail.item.channel_id = extract_channel_id_from_url(detail.item.channel_url);
+    }
     if (detail.item.channel_url.empty() && !detail.item.channel_id.empty()) {
         detail.item.channel_url = "https://www.youtube.com/channel/" + detail.item.channel_id;
     }
@@ -2505,6 +2976,63 @@ std::optional<StreamDetail> YouTubeCatalogService::fetch_stream_detail_from_play
 
     if (detail.description.empty()) {
         detail.description = get_string(video_details, "shortDescription");
+    }
+    detail.channel_id = detail.item.channel_id;
+    if (detail.chapters.empty() && !detail.description.empty()) {
+        detail.chapters = parse_chapters_from_description(detail.description);
+    }
+
+    // Fetch /next to populate like/subscribe state, structured chapters, and related videos.
+    {
+        json next_client_ctx = make_web_client_context(locale);
+        std::vector<HttpHeader> next_headers = make_web_headers(locale);
+        if (this->auth_store_->has_session()) {
+            std::string auth_err;
+            if (this->auth_store_->is_tv_oauth()) {
+                auto tv_headers = this->auth_store_->build_tv_oauth_headers(this->client_, &auth_err);
+                if (auth_err.empty() && !tv_headers.empty()) {
+                    next_client_ctx = make_tv_client_context(locale);
+                    next_headers = std::move(tv_headers);
+                    next_headers.push_back({"Accept-Language", locale.accept_language});
+                }
+            } else {
+                auto cookie_headers = this->auth_store_->build_youtube_headers(
+                    "https://www.youtube.com",
+                    detail.item.url,
+                    &auth_err);
+                if (auth_err.empty() && !cookie_headers.empty()) {
+                    cookie_headers.push_back({"Content-Type", "application/json"});
+                    cookie_headers.push_back({"User-Agent", kWebUserAgent});
+                    cookie_headers.push_back({"Accept-Language", locale.accept_language});
+                    cookie_headers.push_back({"X-Youtube-Client-Name", "1"});
+                    cookie_headers.push_back({"X-Youtube-Client-Version", kWebClientVersion});
+                    next_headers = std::move(cookie_headers);
+                }
+            }
+        }
+        json next_payload = {
+            {"videoId", detail.item.id},
+            {"context", {{"client", next_client_ctx}}},
+        };
+        if (const auto next_resp = this->client_->post(kNextApiUrl, next_payload.dump(), next_headers);
+            next_resp.has_value() && !next_resp->empty()) {
+            const json next_root = json::parse(*next_resp, nullptr, false);
+            if (!next_root.is_discarded() && next_root.is_object()) {
+                extract_next_metadata(next_root, detail);
+                if (detail.item.channel_id.empty() && !detail.channel_id.empty()) {
+                    detail.item.channel_id = detail.channel_id;
+                } else if (detail.channel_id.empty() && !detail.item.channel_id.empty()) {
+                    detail.channel_id = detail.item.channel_id;
+                }
+                if (detail.item.channel_url.empty() && !detail.channel_id.empty()) {
+                    detail.item.channel_url = "https://www.youtube.com/channel/" + detail.channel_id;
+                }
+                if (detail.related_items.empty()) {
+                    std::unordered_set<std::string> seen_related{detail.item.id};
+                    collect_stream_items(next_root, !settings.hide_short_videos, 12, seen_related, detail.related_items);
+                }
+            }
+        }
     }
 
     if (detail.related_items.empty() && !detail.item.title.empty()) {
@@ -2865,7 +3393,8 @@ std::optional<CommentPage> YouTubeCatalogService::fetch_comments_from_watch(
 SearchResults YouTubeCatalogService::fetch_search_results(
     const std::string& query,
     size_t limit,
-    bool allow_short_videos) const {
+    bool allow_short_videos,
+    const SearchFilters& filters) const {
     error_message_.clear();
 
     SearchResults results;
@@ -2881,6 +3410,10 @@ SearchResults YouTubeCatalogService::fetch_search_results(
         {"query", query},
         {"context", {{"client", make_android_client_context(locale)}}},
     };
+    const std::string filter_params = encode_search_filter_params(filters);
+    if (!filter_params.empty()) {
+        payload["params"] = filter_params;
+    }
 
     const auto response = client_->post(
         kSearchApiUrl,
@@ -3220,7 +3753,7 @@ std::vector<SponsorSegment> YouTubeCatalogService::fetch_sponsor_segments(
 
     const auto response = this->client_->get(
         std::string(kSponsorBlockApiPrefix) + video_id,
-        {{"User-Agent", "KaiTube/1.0.1"}});
+        {{"User-Agent", "KaiTube/1.1.0"}});
     if (!response.has_value() || response->empty()) {
         return {};
     }
@@ -3266,9 +3799,601 @@ std::optional<CommentPage> YouTubeCatalogService::get_comments(const StreamItem&
     return this->fetch_comments_from_watch(item, 24);
 }
 
+std::string encode_search_filter_params(const SearchFilters& filters) {
+    if (filters.empty()) {
+        return {};
+    }
+
+    const std::string sort = to_lower(filters.sort_by);
+    const std::string date = to_lower(filters.upload_date);
+    const std::string dur = to_lower(filters.duration);
+    const std::string type = to_lower(filters.type);
+
+    std::vector<uint8_t> sub;
+    if (date == "hour") {
+        pb_write_field_varint(sub, 1, 1);
+    } else if (date == "today") {
+        pb_write_field_varint(sub, 1, 2);
+    } else if (date == "week") {
+        pb_write_field_varint(sub, 1, 3);
+    } else if (date == "month") {
+        pb_write_field_varint(sub, 1, 4);
+    } else if (date == "year") {
+        pb_write_field_varint(sub, 1, 5);
+    }
+
+    if (type == "video" || type == "live") {
+        pb_write_field_varint(sub, 2, 1);
+    } else if (type == "channel") {
+        pb_write_field_varint(sub, 2, 2);
+    } else if (type == "playlist") {
+        pb_write_field_varint(sub, 2, 3);
+    } else if (type == "movie") {
+        pb_write_field_varint(sub, 2, 4);
+    }
+
+    if (dur == "short") {
+        pb_write_field_varint(sub, 3, 1);
+    } else if (dur == "long") {
+        pb_write_field_varint(sub, 3, 2);
+    } else if (dur == "medium") {
+        pb_write_field_varint(sub, 3, 3);
+    }
+
+    if (type == "live") {
+        pb_write_field_varint(sub, 8, 1);
+    }
+
+    std::vector<uint8_t> root;
+    if (sort == "rating") {
+        pb_write_field_varint(root, 1, 1);
+    } else if (sort == "upload_date") {
+        pb_write_field_varint(root, 1, 2);
+    } else if (sort == "view_count") {
+        pb_write_field_varint(root, 1, 3);
+    } else if (sort == "relevance" && !sub.empty()) {
+        pb_write_field_varint(root, 1, 0);
+    }
+
+    if (!sub.empty()) {
+        pb_write_field_bytes(root, 2, sub);
+    }
+
+    return root.empty() ? std::string{} : base64_encode_bytes(root);
+}
+
 SearchResults YouTubeCatalogService::search(const std::string& query) const {
+    return search(query, SearchFilters{});
+}
+
+SearchResults YouTubeCatalogService::search(
+    const std::string& query,
+    const SearchFilters& filters) const {
     const AppSettings settings = SettingsStore::instance().settings();
-    return fetch_search_results(query, 36, !settings.hide_short_videos);
+    const bool allow_shorts = !settings.hide_short_videos
+        || to_lower(filters.duration) == "short"
+        || to_lower(filters.type) == "live";
+    return fetch_search_results(query, 36, allow_shorts, filters);
+}
+
+namespace {
+
+std::string extract_api_error_reason(const std::string& body) {
+    if (body.empty()) {
+        return {};
+    }
+    const json parsed = json::parse(body, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+        return {};
+    }
+    if (parsed.contains("error") && parsed.at("error").is_object()) {
+        const auto& err_obj = parsed.at("error");
+        const std::string msg = get_string(err_obj, "message");
+        const std::string st = get_string(err_obj, "status");
+        if (!msg.empty() && !st.empty()) {
+            return st + ": " + msg;
+        }
+        return !msg.empty() ? msg : st;
+    }
+    return {};
+}
+
+bool execute_authenticated_mutation(
+    HttpClient* client,
+    AuthStore* auth_store,
+    const LocaleProfile& locale,
+    const char* action_name,
+    const char* endpoint_url,
+    const std::string& referer,
+    const std::function<json(const json& client_ctx)>& build_payload,
+    json* out_root,
+    std::string* error_message) {
+    std::string auth_err;
+    if (!auth_store->load(&auth_err) || !auth_store->has_session()) {
+        if (error_message) *error_message = auth_err.empty() ? "sign-in session required" : auth_err;
+        return false;
+    }
+
+    const bool use_tv_oauth = auth_store->is_tv_oauth();
+    auto send_once = [&](bool as_android_bearer, HttpResponse& out_resp, std::string& out_err) -> bool {
+        json client_ctx;
+        std::vector<HttpHeader> headers;
+        if (use_tv_oauth) {
+            if (as_android_bearer) {
+                std::string token;
+                if (!auth_store->ensure_fresh_access_token(client, &token, &out_err) || token.empty()) {
+                    if (out_err.empty()) out_err = "TV OAuth token unavailable";
+                    return false;
+                }
+                client_ctx = make_android_client_context(locale);
+                headers = {
+                    {"Authorization", "Bearer " + token},
+                    {"Content-Type", "application/json"},
+                    {"User-Agent", kAndroidUserAgent},
+                    {"Accept-Language", locale.accept_language},
+                    {"X-Youtube-Client-Name", "3"},
+                    {"X-Youtube-Client-Version", kAndroidClientVersion},
+                };
+            } else {
+                client_ctx = make_tv_client_context(locale);
+                headers = auth_store->build_tv_oauth_headers(client, &out_err);
+                if (!out_err.empty() || headers.empty()) {
+                    if (out_err.empty()) out_err = "TV OAuth token unavailable";
+                    return false;
+                }
+                headers.push_back({"Accept-Language", locale.accept_language});
+            }
+        } else {
+            client_ctx = make_web_client_context(locale);
+            headers = auth_store->build_youtube_headers("https://www.youtube.com", referer, &out_err);
+            if (!out_err.empty() || headers.empty()) {
+                if (out_err.empty()) out_err = "cookie auth headers unavailable";
+                return false;
+            }
+            headers.push_back({"Content-Type", "application/json"});
+            headers.push_back({"User-Agent", kWebUserAgent});
+            headers.push_back({"Accept-Language", locale.accept_language});
+            headers.push_back({"X-Youtube-Client-Name", "1"});
+            headers.push_back({"X-Youtube-Client-Version", kWebClientVersion});
+        }
+
+        const json payload = build_payload(client_ctx);
+        out_resp = client->post_raw(endpoint_url, payload.dump(), headers);
+        return true;
+    };
+
+    HttpResponse resp;
+    std::string prep_err;
+    if (!send_once(false, resp, prep_err)) {
+        if (error_message) *error_message = prep_err;
+        return false;
+    }
+
+    // If TVHTML5 rejects a write endpoint with 400/403, retry with ANDROID Bearer
+    // (Google OAuth youtube scope is accepted by ANDROID InnerTube write endpoints).
+    if (use_tv_oauth && resp.transport_ok && (resp.status_code == 400 || resp.status_code == 403)) {
+        const std::string tv_reason = extract_api_error_reason(resp.body);
+        logf("youtube: %s TVHTML5 rejected status=%ld reason=%s; retrying with ANDROID Bearer",
+             action_name, resp.status_code, tv_reason.c_str());
+        HttpResponse android_resp;
+        std::string android_err;
+        if (send_once(true, android_resp, android_err) && android_resp.transport_ok
+            && android_resp.status_code >= 200 && android_resp.status_code < 300) {
+            resp = std::move(android_resp);
+        } else if (android_resp.transport_ok) {
+            logf("youtube: %s ANDROID Bearer fallback status=%ld reason=%s",
+                 action_name,
+                 android_resp.status_code,
+                 extract_api_error_reason(android_resp.body).c_str());
+        }
+    }
+
+    if (!resp.transport_ok) {
+        logf("youtube: %s transport failure mode=%s",
+             action_name, use_tv_oauth ? "tv_oauth" : "cookie");
+        if (error_message) *error_message = std::string(action_name) + " request failed (network)";
+        return false;
+    }
+
+    if (resp.status_code < 200 || resp.status_code >= 300) {
+        const std::string reason = extract_api_error_reason(resp.body);
+        logf("youtube: %s HTTP error mode=%s status=%ld reason=%s",
+             action_name,
+             use_tv_oauth ? "tv_oauth" : "cookie",
+             resp.status_code,
+             reason.c_str());
+        if (error_message) {
+            if (resp.status_code == 401) {
+                *error_message = use_tv_oauth
+                    ? newpipe::ui("YouTube TV session expired. Please sign in again.")
+                    : newpipe::ui("YouTube rejected the saved cookie session. Import fresh cookies from the active YouTube account.");
+            } else if (!reason.empty()) {
+                *error_message = "HTTP " + std::to_string(resp.status_code) + ": " + reason;
+            } else {
+                *error_message = std::string(action_name) + " failed (HTTP " + std::to_string(resp.status_code) + ")";
+            }
+        }
+        return false;
+    }
+
+    const json root = resp.body.empty() ? json::object() : json::parse(resp.body, nullptr, false);
+    if (root.is_discarded() || root.contains("error")) {
+        const std::string reason = extract_api_error_reason(resp.body);
+        logf("youtube: %s API error mode=%s reason=%s",
+             action_name, use_tv_oauth ? "tv_oauth" : "cookie", reason.c_str());
+        if (error_message) {
+            *error_message = !reason.empty()
+                ? reason
+                : (std::string("YouTube rejected ") + action_name + " request");
+        }
+        return false;
+    }
+
+    if (out_root) {
+        *out_root = root;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool YouTubeCatalogService::set_video_like(
+    const std::string& video_id,
+    bool liked,
+    std::string* error_message) const {
+    if (video_id.empty()) {
+        if (error_message) *error_message = "missing video ID";
+        return false;
+    }
+    const AppSettings settings = SettingsStore::instance().settings();
+    const LocaleProfile locale = current_locale_profile(settings);
+
+    if (!execute_authenticated_mutation(
+            this->client_,
+            this->auth_store_,
+            locale,
+            liked ? "like" : "removelike",
+            liked ? kLikeApiUrl : kRemoveLikeApiUrl,
+            "https://www.youtube.com/watch?v=" + video_id,
+            [&](const json& client_ctx) {
+                return json{
+                    {"target", {{"videoId", video_id}}},
+                    {"context", {{"client", client_ctx}}},
+                };
+            },
+            nullptr,
+            error_message)) {
+        return false;
+    }
+
+    {
+        auto& cache = shared_cache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.playlist_feeds.clear();
+        const std::string watch_url = "https://www.youtube.com/watch?v=" + video_id;
+        if (auto it = cache.details.find(watch_url); it != cache.details.end()) {
+            it->second.value.is_liked = liked;
+        }
+    }
+    if (error_message) error_message->clear();
+    logf("youtube: set_video_like video=%s liked=%d mode=%s",
+         video_id.c_str(), liked ? 1 : 0, this->auth_store_->is_tv_oauth() ? "tv_oauth" : "cookie");
+    return true;
+}
+
+bool YouTubeCatalogService::set_channel_subscribed(
+    const std::string& channel_id,
+    bool subscribed,
+    std::string* error_message) const {
+    if (channel_id.empty()) {
+        if (error_message) *error_message = "missing channel ID";
+        return false;
+    }
+    const AppSettings settings = SettingsStore::instance().settings();
+    const LocaleProfile locale = current_locale_profile(settings);
+
+    if (!execute_authenticated_mutation(
+            this->client_,
+            this->auth_store_,
+            locale,
+            subscribed ? "subscribe" : "unsubscribe",
+            subscribed ? kSubscribeApiUrl : kUnsubscribeApiUrl,
+            "https://www.youtube.com/channel/" + channel_id,
+            [&](const json& client_ctx) {
+                return json{
+                    {"channelIds", json::array({channel_id})},
+                    {"context", {{"client", client_ctx}}},
+                };
+            },
+            nullptr,
+            error_message)) {
+        return false;
+    }
+
+    {
+        auto& cache = shared_cache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.auth_browse_feeds.clear();
+        for (auto& kv : cache.details) {
+            if (kv.second.value.channel_id == channel_id || kv.second.value.item.channel_id == channel_id) {
+                kv.second.value.is_subscribed = subscribed;
+            }
+        }
+    }
+    if (error_message) error_message->clear();
+    logf("youtube: set_channel_subscribed channel=%s subscribed=%d mode=%s",
+         channel_id.c_str(), subscribed ? 1 : 0, this->auth_store_->is_tv_oauth() ? "tv_oauth" : "cookie");
+    return true;
+}
+
+bool YouTubeCatalogService::add_to_watch_later(
+    const std::string& video_id,
+    std::string* error_message) const {
+    if (video_id.empty()) {
+        if (error_message) *error_message = "missing video ID";
+        return false;
+    }
+    const AppSettings settings = SettingsStore::instance().settings();
+    const LocaleProfile locale = current_locale_profile(settings);
+
+    json root;
+    if (!execute_authenticated_mutation(
+            this->client_,
+            this->auth_store_,
+            locale,
+            "watch_later",
+            kEditPlaylistApiUrl,
+            "https://www.youtube.com/watch?v=" + video_id,
+            [&](const json& client_ctx) {
+                return json{
+                    {"playlistId", "WL"},
+                    {"actions", json::array({
+                        {{"addedVideoId", video_id}, {"action", "ACTION_ADD_VIDEO"}}
+                    })},
+                    {"context", {{"client", client_ctx}}},
+                };
+            },
+            &root,
+            error_message)) {
+        return false;
+    }
+
+    const std::string status = get_string(root, "status");
+    if (!status.empty() && status != "STATUS_SUCCEEDED") {
+        if (error_message) *error_message = "Watch Later status: " + status;
+        return false;
+    }
+
+    {
+        auto& cache = shared_cache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.playlist_feeds.clear();
+    }
+    if (error_message) error_message->clear();
+    logf("youtube: add_to_watch_later video=%s mode=%s",
+         video_id.c_str(), this->auth_store_->is_tv_oauth() ? "tv_oauth" : "cookie");
+    return true;
+}
+
+bool YouTubeCatalogService::send_feedback(
+    const std::string& feedback_token,
+    std::string* error_message) const {
+    if (feedback_token.empty()) {
+        if (error_message) *error_message = "missing feedback token";
+        return false;
+    }
+    const AppSettings settings = SettingsStore::instance().settings();
+    const LocaleProfile locale = current_locale_profile(settings);
+
+    if (!execute_authenticated_mutation(
+            this->client_,
+            this->auth_store_,
+            locale,
+            "feedback",
+            kFeedbackApiUrl,
+            "https://www.youtube.com/",
+            [&](const json& client_ctx) {
+                return json{
+                    {"feedbackTokens", json::array({feedback_token})},
+                    {"isFeedbackTokenUnencrypted", false},
+                    {"shouldMerge", false},
+                    {"context", {{"client", client_ctx}}},
+                };
+            },
+            nullptr,
+            error_message)) {
+        return false;
+    }
+
+    {
+        auto& cache = shared_cache();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.auth_browse_feeds.clear();
+        for (const auto& disk_key : cache.home_disk_keys) {
+            disk_cache_remove("home", disk_key);
+        }
+        cache.home_disk_keys.clear();
+    }
+    if (error_message) error_message->clear();
+    logf("youtube: send_feedback ok mode=%s", this->auth_store_->is_tv_oauth() ? "tv_oauth" : "cookie");
+    return true;
+}
+
+std::string YouTubeCatalogService::fetch_live_chat_continuation(const std::string& video_id) const {
+    if (video_id.empty()) {
+        return {};
+    }
+    const AppSettings settings = SettingsStore::instance().settings();
+    const LocaleProfile locale = current_locale_profile(settings);
+
+    auto extract_from_next = [](const json& root) -> std::string {
+        const auto continuations = root.value("contents", json::object())
+            .value("twoColumnWatchNextResults", json::object())
+            .value("conversationBar", json::object())
+            .value("liveChatRenderer", json::object())
+            .value("continuations", json::array());
+        for (const auto& cont : continuations) {
+            if (!cont.is_object()) continue;
+            for (const char* key : {"reloadContinuationData", "invalidationContinuationData",
+                                    "timedContinuationData", "liveChatReplayContinuationData"}) {
+                if (cont.contains(key) && cont.at(key).is_object()) {
+                    const std::string token = get_string(cont.at(key), "continuation");
+                    if (!token.empty()) {
+                        return token;
+                    }
+                }
+            }
+        }
+
+        std::string found;
+        const auto walk = [&](const auto& self, const json& node) -> void {
+            if (!found.empty()) return;
+            if (node.is_object()) {
+                if (node.contains("liveChatRenderer") && node.at("liveChatRenderer").is_object()) {
+                    for (const auto& cont : node.at("liveChatRenderer").value("continuations", json::array())) {
+                        if (!cont.is_object()) continue;
+                        for (const char* key : {"reloadContinuationData", "invalidationContinuationData",
+                                                "timedContinuationData", "liveChatReplayContinuationData"}) {
+                            if (cont.contains(key) && cont.at(key).is_object()) {
+                                found = get_string(cont.at(key), "continuation");
+                                if (!found.empty()) return;
+                            }
+                        }
+                    }
+                }
+                for (const auto& entry : node.items()) {
+                    self(self, entry.value());
+                    if (!found.empty()) return;
+                }
+            } else if (node.is_array()) {
+                for (const auto& child : node) {
+                    self(self, child);
+                    if (!found.empty()) return;
+                }
+            }
+        };
+        walk(walk, root);
+        return found;
+    };
+
+    json payload = {
+        {"videoId", video_id},
+        {"context", {{"client", make_web_client_context(locale)}}},
+    };
+    if (const auto response = this->client_->post(kNextApiUrl, payload.dump(), make_web_headers(locale));
+        response.has_value() && !response->empty()) {
+        const json root = json::parse(*response, nullptr, false);
+        if (!root.is_discarded() && root.is_object()) {
+            const std::string token = extract_from_next(root);
+            if (!token.empty()) {
+                logf("live_chat: video=%s cont_found=1 source=next", video_id.c_str());
+                return token;
+            }
+        }
+    }
+
+    // Fallback: YouTube popout live chat page directly embeds liveChatContinuation.
+    const std::string popout_url = "https://www.youtube.com/live_chat?is_popout=1&v=" + video_id;
+    if (const auto html = this->client_->get(
+            popout_url,
+            {{"User-Agent", kWebUserAgent}, {"Accept-Language", locale.accept_language}});
+        html.has_value() && !html->empty()) {
+        const std::string marker = "\"continuation\":\"";
+        const size_t pos = html->find(marker);
+        if (pos != std::string::npos) {
+            const size_t start = pos + marker.size();
+            const size_t end = html->find('"', start);
+            if (end != std::string::npos && end > start) {
+                const std::string token = html->substr(start, end - start);
+                logf("live_chat: video=%s cont_found=1 source=popout", video_id.c_str());
+                return token;
+            }
+        }
+    }
+
+    logf("live_chat: video=%s cont_found=0", video_id.c_str());
+    return {};
+}
+
+std::optional<LiveChatBatch> YouTubeCatalogService::fetch_live_chat(const std::string& continuation) const {
+    if (continuation.empty()) {
+        return std::nullopt;
+    }
+    const AppSettings settings = SettingsStore::instance().settings();
+    const LocaleProfile locale = current_locale_profile(settings);
+
+    json payload = {
+        {"continuation", continuation},
+        {"context", {{"client", make_web_client_context(locale)}}},
+    };
+    const auto response = this->client_->post(kLiveChatApiUrl, payload.dump(), make_web_headers(locale));
+    if (!response.has_value() || response->empty()) {
+        return std::nullopt;
+    }
+    const json root = json::parse(*response, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) {
+        return std::nullopt;
+    }
+
+    const json lc = root.value("continuationContents", json::object())
+                        .value("liveChatContinuation", json::object());
+    if (lc.empty()) {
+        return std::nullopt;
+    }
+
+    LiveChatBatch batch;
+    for (const auto& action : lc.value("actions", json::array())) {
+        if (!action.is_object()) continue;
+        const json item = action.value("addChatItemAction", json::object()).value("item", json::object());
+        if (item.empty()) continue;
+
+        const json* renderer = nullptr;
+        if (item.contains("liveChatTextMessageRenderer") && item.at("liveChatTextMessageRenderer").is_object()) {
+            renderer = &item.at("liveChatTextMessageRenderer");
+        } else if (item.contains("liveChatPaidMessageRenderer") && item.at("liveChatPaidMessageRenderer").is_object()) {
+            renderer = &item.at("liveChatPaidMessageRenderer");
+        }
+        if (!renderer) continue;
+
+        LiveChatMessage msg;
+        msg.author = get_text(renderer->value("authorName", json::object()));
+        msg.text = get_chat_message_text(renderer->value("message", json::object()));
+        for (const auto& badge : renderer->value("authorBadges", json::array())) {
+            if (!badge.is_object()) continue;
+            const std::string icon_type = get_string(
+                badge.value("liveChatAuthorBadgeRenderer", json::object()).value("icon", json::object()),
+                "iconType");
+            if (icon_type == "OWNER") {
+                msg.is_owner = true;
+            } else if (icon_type == "MODERATOR") {
+                msg.is_moderator = true;
+            }
+        }
+        if (!msg.author.empty() && !msg.text.empty()) {
+            batch.messages.push_back(std::move(msg));
+        }
+    }
+
+    for (const auto& cont : lc.value("continuations", json::array())) {
+        if (!cont.is_object()) continue;
+        for (const char* key : {"invalidationContinuationData", "timedContinuationData", "reloadContinuationData"}) {
+            if (cont.contains(key) && cont.at(key).is_object()) {
+                const auto& data = cont.at(key);
+                const std::string next_token = get_string(data, "continuation");
+                if (!next_token.empty()) {
+                    batch.next_continuation = next_token;
+                    const int timeout_ms = data.value("timeoutMs", 3000);
+                    batch.poll_interval_ms = std::clamp(timeout_ms, 1500, 15000);
+                    break;
+                }
+            }
+        }
+        if (!batch.next_continuation.empty()) {
+            break;
+        }
+    }
+
+    return batch;
 }
 
 std::optional<StreamDetail> YouTubeCatalogService::get_stream_detail(const std::string& url) const {
@@ -3276,8 +4401,7 @@ std::optional<StreamDetail> YouTubeCatalogService::get_stream_detail(const std::
         auto& cache = shared_cache();
         std::lock_guard<std::mutex> lock(cache.mutex);
         if (auto hit = cache_get_locked(cache.details, url, kDetailCacheTtl)) {
-            if (!hit->description.empty() || !hit->related_items.empty()
-                || !hit->item.channel_id.empty()) {
+            if (!hit->description.empty() || !hit->related_items.empty()) {
                 error_message_.clear();
                 return hit;
             }
@@ -3320,6 +4444,10 @@ void YouTubeCatalogService::invalidate_auth_caches() {
     cache.last_auth_browse_snapshots.clear();
     cache.account_playlists.clear();
     cache.playlist_feeds.clear();
+    for (const auto& disk_key : cache.home_disk_keys) {
+        disk_cache_remove("home", disk_key);
+    }
+    cache.home_disk_keys.clear();
 }
 
 }  // namespace newpipe

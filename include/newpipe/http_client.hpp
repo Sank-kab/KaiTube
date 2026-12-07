@@ -71,6 +71,15 @@ public:
 // Explicitly closes the calling thread's pooled CURL handle.
 void cleanup_thread_http_client();
 
+// RAII guard ensuring transient worker threads release their thread-local CURL
+// handle and BSD sockets before exiting.
+struct ThreadHttpClientGuard {
+    ThreadHttpClientGuard() = default;
+    ~ThreadHttpClientGuard() { cleanup_thread_http_client(); }
+    ThreadHttpClientGuard(const ThreadHttpClientGuard&) = delete;
+    ThreadHttpClientGuard& operator=(const ThreadHttpClientGuard&) = delete;
+};
+
 // Cancels in-flight HTTP requests, closes the calling thread's pooled CURL
 // handle, and cleans up global libcurl state before process/socketExit teardown.
 void shutdown_http_client();

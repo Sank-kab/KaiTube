@@ -5,11 +5,11 @@
         width="100%"
         height="100%"
         axis="column"
-        paddingTop="24"
+        paddingTop="22"
         paddingLeft="28"
         paddingRight="28"
-        paddingBottom="18"
-        backgroundColor="#0A0F1A">
+        paddingBottom="16"
+        backgroundColor="@theme/color/newpipe_bg">
 
         <brls:Box
             width="auto"
@@ -17,14 +17,14 @@
             axis="row"
             alignItems="stretch"
             clipsToBounds="true"
-            paddingTop="18"
-            paddingBottom="18"
+            paddingTop="16"
+            paddingBottom="16"
             paddingLeft="18"
             paddingRight="18"
-            marginBottom="14"
+            marginBottom="12"
             cornerRadius="16"
-            backgroundColor="#141B29"
-            borderColor="#222E44"
+            backgroundColor="@theme/color/newpipe_card"
+            borderColor="@theme/color/newpipe_border"
             borderThickness="1">
 
             <brls:Box
@@ -33,7 +33,7 @@
                 shrink="0"
                 cornerRadius="10"
                 clipsToBounds="true"
-                backgroundColor="#0A0F1A"
+                backgroundColor="@theme/color/newpipe_thumb_bg"
                 marginRight="20">
                 <brls:Image
                     id="detail/thumbnail"
@@ -58,19 +58,19 @@
                         width="auto"
                         height="auto"
                         text="@i18n/detail/default_title"
-                        fontSize="22"
+                        fontSize="21"
                         lineHeight="1.25"
-                        textColor="#F5F7FC"
-                        marginBottom="8" />
+                        textColor="@theme/color/newpipe_text"
+                        marginBottom="6" />
 
                     <brls:Label
                         id="detail/meta"
                         width="auto"
                         height="auto"
                         text=""
-                        fontSize="15"
-                        textColor="#9AA8C2"
-                        marginBottom="8" />
+                        fontSize="14"
+                        textColor="@theme/color/newpipe_text_muted"
+                        marginBottom="6" />
 
                     <brls:Label
                         id="detail/status"
@@ -79,65 +79,106 @@
                         text="@i18n/detail/status_play"
                         fontSize="13"
                         singleLine="true"
-                        textColor="#7B8BA6" />
+                        textColor="@theme/color/newpipe_text_subtle" />
                 </brls:Box>
 
-                <brls:Box
-                    width="auto"
-                    height="auto"
-                    axis="row"
-                    alignItems="center"
-                    clipsToBounds="true"
-                    marginTop="12">
-                    <brls:Button
-                        id="detail/btn_play"
-                        style="primary"
-                        text="@i18n/detail/play_action"
-                        fontSize="16"
-                        singleLine="true"
-                        paddingLeft="12"
-                        paddingRight="12"
-                        height="40"
-                        marginRight="8" />
-                    <brls:Button
-                        id="detail/btn_channel"
-                        style="default"
-                        text="@i18n/detail/channel_action"
-                        fontSize="16"
-                        singleLine="true"
-                        paddingLeft="12"
-                        paddingRight="12"
-                        height="40"
-                        marginRight="8" />
-                    <brls:Button
-                        id="detail/btn_related"
-                        style="default"
-                        text="@i18n/detail/related_action"
-                        fontSize="16"
-                        singleLine="true"
-                        paddingLeft="12"
-                        paddingRight="12"
-                        height="40"
-                        marginRight="8" />
-                    <brls:Button
-                        id="detail/btn_comments"
-                        style="default"
-                        text="@i18n/detail/comments_action"
-                        fontSize="16"
-                        singleLine="true"
-                        paddingLeft="12"
-                        paddingRight="12"
-                        height="40"
-                        marginRight="8" />
-                    <brls:Button
-                        id="detail/btn_favorite"
-                        style="bordered"
-                        text="@i18n/detail/favorite_action"
-                        fontSize="16"
-                        singleLine="true"
-                        paddingLeft="12"
-                        paddingRight="12"
-                        height="40" />
+                <brls:Box width="auto" height="auto" axis="column" clipsToBounds="true" marginTop="10">
+                    <brls:Box
+                        width="auto"
+                        height="auto"
+                        axis="row"
+                        alignItems="center"
+                        clipsToBounds="true">
+                        <brls:Button
+                            id="detail/btn_play"
+                            style="primary"
+                            text="@i18n/detail/play_action"
+                            fontSize="16"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="38"
+                            marginRight="8" />
+                        <brls:Button
+                            id="detail/btn_channel"
+                            style="default"
+                            text="@i18n/detail/channel_action"
+                            fontSize="16"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="38"
+                            marginRight="8" />
+                        <brls:Button
+                            id="detail/btn_related"
+                            style="default"
+                            text="@i18n/detail/related_action"
+                            fontSize="16"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="38"
+                            marginRight="8" />
+                        <brls:Button
+                            id="detail/btn_comments"
+                            style="default"
+                            text="@i18n/detail/comments_action"
+                            fontSize="16"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="38"
+                            marginRight="8" />
+                        <brls:Button
+                            id="detail/btn_favorite"
+                            style="bordered"
+                            text="@i18n/detail/favorite_action"
+                            fontSize="16"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="38" />
+                    </brls:Box>
+
+                    <brls:Box
+                        id="detail/account_row"
+                        width="auto"
+                        height="auto"
+                        axis="row"
+                        alignItems="center"
+                        clipsToBounds="true"
+                        visibility="gone"
+                        marginTop="8">
+                        <brls:Button
+                            id="detail/btn_like"
+                            style="bordered"
+                            text=""
+                            fontSize="15"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="34"
+                            marginRight="8" />
+                        <brls:Button
+                            id="detail/btn_subscribe"
+                            style="bordered"
+                            text=""
+                            fontSize="15"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="34"
+                            marginRight="8" />
+                        <brls:Button
+                            id="detail/btn_watch_later"
+                            style="bordered"
+                            text=""
+                            fontSize="15"
+                            singleLine="true"
+                            paddingLeft="12"
+                            paddingRight="12"
+                            height="34" />
+                    </brls:Box>
                 </brls:Box>
             </brls:Box>
         </brls:Box>
@@ -157,8 +198,8 @@
             paddingLeft="20"
             paddingRight="20"
             cornerRadius="14"
-            backgroundColor="#111826"
-            borderColor="#1E2940"
+            backgroundColor="@theme/color/newpipe_surface"
+            borderColor="@theme/color/newpipe_border"
             borderThickness="1">
 
             <brls:ScrollingFrame scrollingBehavior="centered"
@@ -172,7 +213,7 @@
                     lineHeight="1.55"
                     text=""
                     fontSize="17"
-                    textColor="#E2E8F5" />
+                    textColor="@theme/color/newpipe_text_body" />
 
             </brls:ScrollingFrame>
         </brls:Box>

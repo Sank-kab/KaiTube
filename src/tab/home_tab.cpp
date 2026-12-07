@@ -1,5 +1,6 @@
 #include "tab/home_tab.hpp"
 
+#include <algorithm>
 #include <unordered_set>
 
 #include "activity/stream_detail_activity.hpp"
@@ -317,8 +318,109 @@ brls::View* HomeTab::createCard(size_t idx) {
                          openStream(items_[idx]);
                          return true;
                        });
+  if (newpipe::AuthStore::instance().has_session() &&
+      (!items_[idx].feedback_not_interested_token.empty() ||
+       !items_[idx].feedback_dont_recommend_token.empty())) {
+    card->registerAction(newpipe::ui("Opzioni"),
+                         brls::ControllerButton::BUTTON_RB,
+                         [this, idx](brls::View *) {
+                           openCardFeedbackMenu(idx);
+                           return true;
+                         });
+  }
   card->addGestureRecognizer(new brls::TapGestureRecognizer(card));
   return card;
+}
+
+void HomeTab::openCardFeedbackMenu(size_t idx) {
+  if (!allowInitialInput() || idx >= items_.size()) {
+    return;
+  }
+  const auto &item = items_[idx];
+  std::vector<std::string> options;
+  std::vector<int> actions;
+  if (!item.feedback_not_interested_token.empty()) {
+    options.push_back(newpipe::ui("Non mi interessa"));
+    actions.push_back(0);
+  }
+  if (!item.feedback_dont_recommend_token.empty()) {
+    options.push_back(newpipe::ui("Non consigliare canale"));
+    actions.push_back(1);
+  }
+  if (options.empty()) {
+    return;
+  }
+
+  auto *menu = new brls::Dropdown(
+      newpipe::ui("Opzioni"),
+      options,
+      [](int) {},
+      0,
+      [this, life = life_, idx, actions](int choice) {
+        if (!life->alive || choice < 0 || choice >= static_cast<int>(actions.size())) {
+          return;
+        }
+        const bool hideChannel = (actions[static_cast<size_t>(choice)] == 1);
+        brls::sync([this, life, idx, hideChannel]() {
+          if (!life->alive) return;
+          sendCardFeedback(idx, hideChannel);
+        });
+      });
+  brls::Application::pushActivity(new brls::Activity(menu));
+}
+
+void HomeTab::sendCardFeedback(size_t idx, bool hideChannel) {
+  if (idx >= items_.size()) {
+    return;
+  }
+  const auto item = items_[idx];
+  const std::string token = hideChannel
+                                ? item.feedback_dont_recommend_token
+                                : item.feedback_not_interested_token;
+  if (token.empty()) {
+    return;
+  }
+
+  // Immediately remove the video (or channel) from the current feed for instant feedback.
+  if (hideChannel && !item.channel_id.empty()) {
+    items_.erase(
+        std::remove_if(items_.begin(), items_.end(), [&](const newpipe::StreamItem &x) {
+          return x.url == item.url || (!x.channel_id.empty() && x.channel_id == item.channel_id);
+        }),
+        items_.end());
+  } else {
+    items_.erase(
+        std::remove_if(items_.begin(), items_.end(), [&](const newpipe::StreamItem &x) {
+          return x.url == item.url;
+        }),
+        items_.end());
+  }
+  cached_items = items_;
+  buildGrid();
+  if (!kiosks_.empty()) {
+    updateStatusCount(activeFeedTitle_, kiosks_[kioskIndex_ % kiosks_.size()].id);
+  }
+
+  const std::string ok_msg = hideChannel
+                                 ? newpipe::ui("Canale nascosto dai consigliati")
+                                 : newpipe::ui("Video rimosso dai consigliati");
+  newpipe::ui_job(
+      life_,
+      [token]() {
+        newpipe::YouTubeCatalogService service;
+        std::string err;
+        const bool ok = service.send_feedback(token, &err);
+        return std::make_pair(ok, err);
+      },
+      [ok_msg](auto result, const std::string &exception) {
+        const std::string err = exception.empty() ? result.second : exception;
+        if (!result.first) {
+          brls::Application::notify(
+              err.empty() ? newpipe::ui("Azione account non riuscita") : err);
+          return;
+        }
+        brls::Application::notify(ok_msg);
+      });
 }
 
 void HomeTab::buildGrid() {

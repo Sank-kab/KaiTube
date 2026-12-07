@@ -30,6 +30,8 @@ private:
     void updateStatusCount(const std::string& feedTitle, const std::string& kioskId);
     void buildGrid();
     brls::View* createCard(size_t idx);
+    void openCardFeedbackMenu(size_t idx);
+    void sendCardFeedback(size_t idx, bool hideChannel);
     void cycleKiosk();
     bool allowInitialInput() const;
     void playStream(size_t index);

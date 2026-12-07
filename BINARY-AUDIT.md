@@ -1,10 +1,10 @@
-# Binary audit: 1.0.1
+# Binary audit: 1.1.0
 
-- Filename: `KaiTube-1.0.1.nro`
-- SHA-256: `cafcc0715125d1d7884dd36303d0a76136f1ce7defa03426dc2cca37456726a6`
-- Size: 45,817,702 bytes (2,121,212 bytes smaller than `KaiTube-beta0.0.2.nro` at 47,938,914 bytes)
+- Filename: `KaiTube-1.1.0.nro`
+- SHA-256: `8aa45ff83e31f891db2d9132a959fb053fe99e79c785c37579eeede8e74057aa`
+- Size: 46,332,206 bytes (1,606,708 bytes smaller than `KaiTube-beta0.0.2.nro` at 47,938,914 bytes)
 - `output/SHA256SUMS` & root `SHA256SUMS`: exact hash and filename match
-- NACP: `KaiTube` / `Sank-kab` / `1.0.1` with matching `resources/icon/icon.jpg`
+- NACP: `KaiTube` / `Sank-kab` / `1.1.0` with matching `resources/icon/icon.jpg`
 - Toolchain & SDK (`[ounce]` pacman repo, static linking `-DOUNCE_SHARED=OFF`):
   - `devkitA64 r30-1` (GCC 16.1.0)
   - `libounce 20261127-1`
@@ -19,10 +19,20 @@
   - No `libmpv`
 - Secret hygiene verified by `scripts/verify-build.py` and source scan:
   - Zero hardcoded Google/YouTube OAuth client IDs (`<digits>-<id>.apps.googleusercontent.com`) or client secrets (`GOCSPX-...`) in source or NRO binary (TV OAuth uses runtime public bundle discovery or optional user-supplied `/switch/kaitube_oauth_client.json`)
-- RomFS: 55 entries, no cookie/session files, OAuth config, personal logs, Nintendo/Morisawa fonts, or demo resources
-- Translations verified by `scripts/check-translations.py`: 7 languages (`en-US`, `it`, `fr`, `de`, `es`, `pt`, `ko`), 212 menu keys + 143 extra messages each (all 135 `ui()` and 142 `tr()` keys checked in C++)
+- RomFS: 57 entries, no cookie/session files, OAuth config, personal logs, Nintendo/Morisawa fonts, or demo resources
+- Translations verified by `scripts/check-translations.py`: 7 languages (`en-US`, `it`, `fr`, `de`, `es`, `pt`, `ko`), 212 menu keys + 240 extra messages each (all 231 `ui()` and 142 `tr()` keys checked in C++)
 
 Static inspection is not an independent console hardware test or an exhaustive security/legal certification. Findings apply only to the SHA-256 hash above. Preserve applicable source and license obligations when distributing.
+
+---
+
+# Historical binary audit: 1.0.1
+
+- Filename: `KaiTube-1.0.1.nro`
+- SHA-256: `cafcc0715125d1d7884dd36303d0a76136f1ce7defa03426dc2cca37456726a6`
+- Size: 45,817,702 bytes
+- Release commit: `4371d0b`
+- NACP: `KaiTube` / `Sank-kab` / `1.0.1` with matching `resources/icon/icon.jpg`
 
 ---
 

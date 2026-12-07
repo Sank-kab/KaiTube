@@ -65,11 +65,176 @@ LocaleProfile locale_profile_for_setting(const std::string& lang) {
     return {"en", "US", "en-US,en;q=0.9", "America.New_York"};
 }
 
+std::string trim_copy(std::string value) {
+    auto not_space = [](unsigned char ch) { return !std::isspace(ch); };
+    value.erase(value.begin(), std::find_if(value.begin(), value.end(), not_space));
+    value.erase(std::find_if(value.rbegin(), value.rend(), not_space).base(), value.end());
+    return value;
+}
+
 std::string to_lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
         return static_cast<char>(std::tolower(ch));
     });
     return value;
+}
+
+std::string audio_lang_from_track_id(const std::string& track_id) {
+    const size_t dot = track_id.find('.');
+    return dot == std::string::npos ? track_id : track_id.substr(0, dot);
+}
+
+void merge_audio_track_options(
+    std::vector<AudioTrackOption>& dst,
+    const std::vector<AudioTrackOption>& src) {
+    for (const auto& track : src) {
+        if (track.id.empty()) {
+            continue;
+        }
+        const std::string lower_id = to_lower(track.id);
+        const std::string lower_lang = to_lower(track.language_code);
+        auto it = std::find_if(dst.begin(), dst.end(), [&](const AudioTrackOption& existing) {
+            if (to_lower(existing.id) == lower_id) {
+                return true;
+            }
+            if (!lower_lang.empty() && !existing.language_code.empty()
+                && to_lower(existing.language_code) == lower_lang
+                && existing.is_original == track.is_original) {
+                return true;
+            }
+            return false;
+        });
+        if (it == dst.end()) {
+            dst.push_back(track);
+        } else {
+            if (it->label.empty() && !track.label.empty()) it->label = track.label;
+            if (it->language_code.empty() && !track.language_code.empty()) it->language_code = track.language_code;
+            it->is_default = it->is_default || track.is_default;
+            it->is_original = it->is_original || track.is_original;
+        }
+    }
+    std::stable_sort(dst.begin(), dst.end(), [](const AudioTrackOption& a, const AudioTrackOption& b) {
+        if (a.is_original != b.is_original) return a.is_original;
+        if (a.is_default != b.is_default) return a.is_default;
+        return to_lower(a.label) < to_lower(b.label);
+    });
+}
+
+std::string get_string(const json& node, const char* key);
+
+std::vector<AudioTrackOption> collect_adaptive_audio_tracks(const json& adaptive_formats) {
+    std::vector<AudioTrackOption> tracks;
+    if (!adaptive_formats.is_array()) {
+        return tracks;
+    }
+    for (const auto& format : adaptive_formats) {
+        if (!format.is_object() || !format.contains("url") || !format.at("url").is_string()) {
+            continue;
+        }
+        const std::string mime = get_string(format, "mimeType");
+        if (mime.find("audio/mp4") == std::string::npos && mime.find("audio/webm") == std::string::npos) {
+            continue;
+        }
+        if (!format.contains("audioTrack") || !format.at("audioTrack").is_object()) {
+            continue;
+        }
+        const auto& track = format.at("audioTrack");
+        const std::string raw_id = get_string(track, "id");
+        const std::string display_name = get_string(track, "displayName");
+        const std::string id = !raw_id.empty() ? raw_id : display_name;
+        if (id.empty()) {
+            continue;
+        }
+        const std::string lower_name = to_lower(display_name);
+        const std::string lower_id = to_lower(id);
+
+        AudioTrackOption option;
+        option.id = id;
+        option.language_code = audio_lang_from_track_id(raw_id);
+        option.label = !display_name.empty() ? display_name : id;
+        option.is_default = track.value("audioIsDefault", false);
+        option.is_original = lower_name.find("original") != std::string::npos
+            || lower_id.find("original") != std::string::npos
+            || lower_id.find(".4") != std::string::npos;
+        merge_audio_track_options(tracks, {option});
+    }
+    return tracks;
+}
+
+std::optional<StoryboardSpec> extract_storyboard_from_player(const json& root) {
+    if (!root.is_object()) {
+        return std::nullopt;
+    }
+    const std::string spec_str = root.value("storyboards", json::object())
+        .value("playerStoryboardSpecRenderer", json::object())
+        .value("spec", std::string{});
+    if (spec_str.empty()) {
+        return std::nullopt;
+    }
+    auto parsed = parse_storyboard_spec(spec_str);
+    if (!parsed.has_value()) {
+        return std::nullopt;
+    }
+    if (parsed->interval_ms <= 0.0 && parsed->tile_count > 0) {
+        const std::string len_str = get_string(root.value("videoDetails", json::object()), "lengthSeconds");
+        if (!len_str.empty()) {
+            try {
+                const double length_sec = std::stod(len_str);
+                if (length_sec > 0.0) {
+                    parsed->interval_ms = (length_sec * 1000.0) / static_cast<double>(parsed->tile_count);
+                }
+            } catch (...) {
+            }
+        }
+    }
+    return parsed->valid() ? parsed : std::nullopt;
+}
+
+std::vector<ChapterMarker> extract_chapters_from_player(const json& root) {
+    if (!root.is_object()) {
+        return {};
+    }
+    const std::string description = get_string(root.value("videoDetails", json::object()), "shortDescription");
+    return parse_chapters_from_description(description);
+}
+
+bool is_live_player_response(const json& root) {
+    if (!root.is_object()) {
+        return false;
+    }
+    const json details = root.value("videoDetails", json::object());
+    if (details.value("isLive", false)
+        || details.value("isLiveNow", false)
+        || details.value("isUpcoming", false)) {
+        return true;
+    }
+    const std::string len_str = get_string(details, "lengthSeconds");
+    if (details.value("isLiveContent", false) && (len_str.empty() || len_str == "0")) {
+        return true;
+    }
+    const json playability = root.value("playabilityStatus", json::object());
+    if (playability.contains("liveStreamability")
+        && playability.at("liveStreamability").is_object()
+        && !playability.at("liveStreamability").empty()
+        && (len_str.empty() || len_str == "0" || !details.contains("lengthSeconds"))) {
+        return true;
+    }
+    return false;
+}
+
+bool is_live_hls_manifest(const std::string& manifest_body, bool zero_duration_hint) {
+    if (manifest_body.empty()) {
+        return false;
+    }
+    if (manifest_body.find("#EXT-X-PLAYLIST-TYPE:EVENT") != std::string::npos) {
+        return true;
+    }
+    if (zero_duration_hint
+        && manifest_body.find("#EXT-X-ENDLIST") == std::string::npos
+        && manifest_body.find("#EXT-X-PLAYLIST-TYPE:VOD") == std::string::npos) {
+        return true;
+    }
+    return false;
 }
 
 std::string get_string(const json& node, const char* key) {
@@ -477,7 +642,9 @@ std::optional<SelectedAdaptiveVideo> pick_preferred_adaptive_video_format(
 
 std::optional<json> pick_preferred_adaptive_audio_format(
     const json& adaptive_formats,
-    const std::string& preferred_lang = {}) {
+    const std::string& preferred_lang = {},
+    const std::string& preferred_audio_track_id = {},
+    std::string* out_selected_track_id = nullptr) {
     if (!adaptive_formats.is_array()) {
         return std::nullopt;
     }
@@ -485,7 +652,9 @@ std::optional<json> pick_preferred_adaptive_audio_format(
     std::optional<json> preferred;
     int preferred_score = -1;
     int preferred_bitrate = -1;
+    std::string preferred_track_id;
     const std::string lower_pref = to_lower(preferred_lang);
+    const std::string lower_override = to_lower(preferred_audio_track_id);
 
     for (const auto& format : adaptive_formats) {
         if (!format.is_object() || !format.contains("url") || !format.at("url").is_string()) {
@@ -500,11 +669,27 @@ std::optional<json> pick_preferred_adaptive_audio_format(
         }
 
         int score = is_mp4_audio ? 11 : 1;
+        std::string current_track_id;
         if (format.contains("audioTrack") && format.at("audioTrack").is_object()) {
             const auto& track = format.at("audioTrack");
-            const std::string display_name = to_lower(get_string(track, "displayName"));
-            const std::string track_id = to_lower(get_string(track, "id"));
+            const std::string raw_display_name = get_string(track, "displayName");
+            const std::string raw_track_id = get_string(track, "id");
+            current_track_id = !raw_track_id.empty() ? raw_track_id : raw_display_name;
+            const std::string display_name = to_lower(raw_display_name);
+            const std::string track_id = to_lower(current_track_id);
+            const std::string track_lang = to_lower(audio_lang_from_track_id(raw_track_id));
             const bool is_default = track.value("audioIsDefault", false);
+
+            if (!lower_override.empty()) {
+                if (track_id == lower_override || display_name == lower_override) {
+                    score += 100;
+                } else if (!track_lang.empty()
+                           && (track_lang == lower_override
+                               || track_lang.rfind(lower_override + "-", 0) == 0)) {
+                    score += 50;
+                }
+            }
+
             if (display_name.find("original") != std::string::npos
                 || track_id.find(".4") != std::string::npos) {
                 score += 3;
@@ -523,9 +708,13 @@ std::optional<json> pick_preferred_adaptive_audio_format(
             preferred = format;
             preferred_score = score;
             preferred_bitrate = bitrate;
+            preferred_track_id = current_track_id;
         }
     }
 
+    if (out_selected_track_id) {
+        *out_selected_track_id = preferred_track_id;
+    }
     return preferred;
 }
 
@@ -535,9 +724,12 @@ std::optional<ResolvedPlayback> build_adaptive_split_playback(
     int preferred_height,
     const std::string& preferred_lang = {},
     int* out_selected_height = nullptr,
-    const std::string& user_agent = kAndroidUserAgent) {
+    const std::string& user_agent = kAndroidUserAgent,
+    const std::string& preferred_audio_track_id = {}) {
     const auto selected_video = pick_preferred_adaptive_video_format(adaptive_formats, preferred_height);
-    const auto selected_audio = pick_preferred_adaptive_audio_format(adaptive_formats, preferred_lang);
+    std::string selected_track_id;
+    const auto selected_audio = pick_preferred_adaptive_audio_format(
+        adaptive_formats, preferred_lang, preferred_audio_track_id, &selected_track_id);
     if (!selected_video.has_value() || !selected_audio.has_value()) {
         return std::nullopt;
     }
@@ -549,6 +741,11 @@ std::optional<ResolvedPlayback> build_adaptive_split_playback(
     result.http_header_fields = kYoutubeOriginHeader;
     result.user_agent = user_agent;
     result.video_codec = selected_video->codec;
+    result.available_audio_tracks = collect_adaptive_audio_tracks(adaptive_formats);
+    result.selected_audio_track_id = selected_track_id;
+    if (!selected_track_id.empty()) {
+        result.audio_language = audio_lang_from_track_id(selected_track_id);
+    }
     const int selected_height = selected_video->height > 0 ? selected_video->height : preferred_height;
     result.selected_height = selected_height;
     result.quality_label = std::to_string(selected_height) + "p " + codec_display_tag(selected_video->codec);
@@ -559,11 +756,12 @@ std::optional<ResolvedPlayback> build_adaptive_split_playback(
         *out_selected_height = selected_height;
     }
 
-    logf("youtube: selected adaptive split video=%s height=%d codec=%s audio_itag=%d",
+    logf("youtube: selected adaptive split video=%s height=%d codec=%s audio_itag=%d track=%s",
          video_id.c_str(),
          selected_height,
          selected_video->codec.c_str(),
-         selected_audio->value("itag", -1));
+         selected_audio->value("itag", -1),
+         selected_track_id.c_str());
     return result;
 }
 
@@ -930,16 +1128,63 @@ bool language_matches(const std::string& track_lang, const std::string& pref_lan
     return lt == lp || (lt.size() > lp.size() && lt.rfind(lp + "-", 0) == 0);
 }
 
+std::string media_entry_track_id(const MediaEntry& entry) {
+    if (!entry.content_id.empty()) {
+        return entry.content_id;
+    }
+    if (!entry.language.empty()) {
+        return entry.language;
+    }
+    return entry.name;
+}
+
+bool media_entry_is_original(const MediaEntry& entry) {
+    const std::string lower_name = to_lower(entry.name);
+    const std::string lower_content_id = to_lower(entry.content_id);
+    return lower_name.find("original") != std::string::npos
+        || lower_content_id.find("original") != std::string::npos
+        || lower_content_id.find(".4") != std::string::npos;
+}
+
+std::vector<AudioTrackOption> collect_hls_audio_tracks(
+    const std::vector<MediaEntry>& media_entries,
+    const std::string& group_id) {
+    std::vector<AudioTrackOption> tracks;
+    for (const auto& entry : media_entries) {
+        if (entry.group_id != group_id || entry.type != "AUDIO") {
+            continue;
+        }
+        const std::string id = media_entry_track_id(entry);
+        if (id.empty()) {
+            continue;
+        }
+        AudioTrackOption option;
+        option.id = id;
+        option.language_code = !entry.language.empty() ? entry.language : audio_lang_from_track_id(id);
+        option.label = !entry.name.empty() ? entry.name : (!entry.language.empty() ? entry.language : id);
+        option.is_default = entry.is_default;
+        option.is_original = media_entry_is_original(entry);
+        merge_audio_track_options(tracks, {option});
+    }
+    return tracks;
+}
+
 std::optional<MediaEntry> pick_preferred_media_entry(
     const std::vector<MediaEntry>& media_entries,
     const std::string& group_id,
     const std::string& type,
-    const std::string& preferred_lang) {
+    const std::string& preferred_lang,
+    const std::string& preferred_track_id = {}) {
+    std::optional<MediaEntry> override_exact;
+    std::optional<MediaEntry> override_lang;
     std::optional<MediaEntry> original_entry;
     std::optional<MediaEntry> app_lang_entry;
     std::optional<MediaEntry> default_entry;
     std::optional<MediaEntry> english_entry;
     std::optional<MediaEntry> fallback;
+
+    const std::string lower_override = to_lower(preferred_track_id);
+    const std::string override_lang_code = audio_lang_from_track_id(lower_override);
 
     for (const auto& entry : media_entries) {
         if (entry.group_id != group_id || entry.type != type) {
@@ -948,12 +1193,22 @@ std::optional<MediaEntry> pick_preferred_media_entry(
 
         const std::string lower_name = to_lower(entry.name);
         const std::string lower_language = to_lower(entry.language);
-        const std::string lower_content_id = to_lower(entry.content_id);
+        const std::string lower_track_id = to_lower(media_entry_track_id(entry));
 
-        const bool is_original =
-            lower_name.find("original") != std::string::npos
-            || lower_content_id.find("original") != std::string::npos
-            || lower_content_id.find(".4") != std::string::npos;
+        if (!lower_override.empty()) {
+            if (lower_track_id == lower_override || lower_name == lower_override) {
+                override_exact = entry;
+            } else if (!override_lang_code.empty()
+                       && (lower_language == override_lang_code
+                           || language_matches(lower_language, override_lang_code))) {
+                if (!override_lang.has_value()
+                    || (lower_override.find(".4") != std::string::npos && media_entry_is_original(entry))) {
+                    override_lang = entry;
+                }
+            }
+        }
+
+        const bool is_original = media_entry_is_original(entry);
 
         if (is_original) {
             if (!original_entry.has_value() || language_matches(lower_language, preferred_lang)) {
@@ -983,6 +1238,13 @@ std::optional<MediaEntry> pick_preferred_media_entry(
         }
     }
 
+    if (override_exact.has_value()) {
+        return override_exact;
+    }
+    if (override_lang.has_value()) {
+        return override_lang;
+    }
+
     // Prefer original audio over AI dubs; otherwise prefer app language -> default -> English -> fallback.
     if (original_entry.has_value()) {
         return original_entry;
@@ -1003,6 +1265,8 @@ struct SelectedHlsPlayback {
     std::string video_url;
     std::string audio_url;
     std::string audio_language;
+    std::string selected_audio_track_id;
+    std::vector<AudioTrackOption> available_audio_tracks;
     std::string video_codec;
     int bitrate = 0;
     int selected_height = -1;
@@ -1013,7 +1277,8 @@ std::optional<SelectedHlsPlayback> pick_preferred_hls_playback(
     const std::string& manifest_url,
     const std::string& manifest_body,
     int preferred_height,
-    const std::string& preferred_lang) {
+    const std::string& preferred_lang,
+    const std::string& preferred_audio_track_id = {}) {
     std::vector<std::string> lines;
     std::stringstream stream(manifest_body);
     std::string line;
@@ -1129,11 +1394,13 @@ std::optional<SelectedHlsPlayback> pick_preferred_hls_playback(
     result.available_heights = std::move(available_heights);
     add_available_height(result.available_heights, result.selected_height);
     if (!selected_audio_group.empty()) {
-        const auto selected_audio_entry =
-            pick_preferred_media_entry(media_entries, selected_audio_group, "AUDIO", preferred_lang);
+        result.available_audio_tracks = collect_hls_audio_tracks(media_entries, selected_audio_group);
+        const auto selected_audio_entry = pick_preferred_media_entry(
+            media_entries, selected_audio_group, "AUDIO", preferred_lang, preferred_audio_track_id);
         if (selected_audio_entry.has_value()) {
             result.audio_url = selected_audio_entry->uri;
             result.audio_language = selected_audio_entry->language;
+            result.selected_audio_track_id = media_entry_track_id(*selected_audio_entry);
         }
     }
     return result;
@@ -1148,7 +1415,8 @@ std::optional<ResolvedPlayback> resolve_visionos_hls_playback(
     const LocaleProfile& locale,
     int preferred_height,
     std::string& error_message,
-    std::vector<CaptionTrack>* out_captions = nullptr) {
+    std::vector<CaptionTrack>* out_captions = nullptr,
+    const std::string& preferred_audio_track_id = {}) {
     const int requested_height = preferred_height;
     const auto root = fetch_player_response(
         client,
@@ -1182,6 +1450,11 @@ std::optional<ResolvedPlayback> resolve_visionos_hls_playback(
 
     const json streaming = root->value("streamingData", json::object());
     const std::string hls_manifest_url = get_string(streaming, "hlsManifestUrl");
+    const std::string vision_len_str = get_string(root->value("videoDetails", json::object()), "lengthSeconds");
+    bool vision_is_live = is_live_player_response(*root);
+    const auto vision_chapters = extract_chapters_from_player(*root);
+    const auto vision_storyboard = extract_storyboard_from_player(*root);
+    auto vision_audio_tracks = collect_adaptive_audio_tracks(streaming.value("adaptiveFormats", json::array()));
     std::optional<ResolvedPlayback> hls_result;
     std::vector<int> vision_available_heights;
     collect_progressive_heights(streaming.value("formats", json::array()), vision_available_heights);
@@ -1193,8 +1466,12 @@ std::optional<ResolvedPlayback> resolve_visionos_hls_playback(
             hls_manifest_url,
             {{"User-Agent", kVisionOsUserAgent}});
         if (master_manifest.has_value() && !master_manifest->empty()) {
+            if (!vision_is_live
+                && is_live_hls_manifest(*master_manifest, vision_len_str == "0")) {
+                vision_is_live = true;
+            }
             const auto selected_playback = pick_preferred_hls_playback(
-                hls_manifest_url, *master_manifest, requested_height, locale.hl);
+                hls_manifest_url, *master_manifest, requested_height, locale.hl, preferred_audio_track_id);
             if (selected_playback.has_value()) {
                 ResolvedPlayback result;
                 result.stream_url = selected_playback->video_url;
@@ -1204,7 +1481,13 @@ std::optional<ResolvedPlayback> resolve_visionos_hls_playback(
                 result.user_agent = kVisionOsUserAgent;
                 result.hls_bitrate = selected_playback->bitrate;
                 result.audio_language = selected_playback->audio_language;
+                result.selected_audio_track_id = selected_playback->selected_audio_track_id;
+                result.available_audio_tracks = selected_playback->available_audio_tracks;
+                merge_audio_track_options(result.available_audio_tracks, vision_audio_tracks);
+                result.chapters = vision_chapters;
+                result.storyboard = vision_storyboard;
                 result.video_codec = selected_playback->video_codec;
+                result.is_live = vision_is_live;
                 hls_height = selected_playback->selected_height > 0
                     ? selected_playback->selected_height
                     : requested_height;
@@ -1241,10 +1524,18 @@ std::optional<ResolvedPlayback> resolve_visionos_hls_playback(
             requested_height,
             locale.hl,
             &adaptive_height,
-            kVisionOsUserAgent);
+            kVisionOsUserAgent,
+            preferred_audio_track_id);
         if (vision_adaptive.has_value() && adaptive_height > hls_height) {
             add_available_height(vision_available_heights, vision_adaptive->selected_height);
             vision_adaptive->available_heights = vision_available_heights;
+            merge_audio_track_options(vision_adaptive->available_audio_tracks, vision_audio_tracks);
+            if (hls_result.has_value()) {
+                merge_audio_track_options(vision_adaptive->available_audio_tracks, hls_result->available_audio_tracks);
+            }
+            vision_adaptive->chapters = vision_chapters;
+            vision_adaptive->storyboard = vision_storyboard;
+            vision_adaptive->is_live = vision_is_live;
             if (hls_result.has_value()) {
                 vision_adaptive->fallback_stream_url = hls_result->stream_url;
                 vision_adaptive->fallback_referer = hls_result->referer;
@@ -1259,6 +1550,10 @@ std::optional<ResolvedPlayback> resolve_visionos_hls_playback(
 
     if (hls_result.has_value()) {
         hls_result->available_heights = vision_available_heights;
+        hls_result->is_live = hls_result->is_live || vision_is_live;
+        merge_audio_track_options(hls_result->available_audio_tracks, vision_audio_tracks);
+        if (hls_result->chapters.empty()) hls_result->chapters = vision_chapters;
+        if (!hls_result->storyboard.has_value()) hls_result->storyboard = vision_storyboard;
     }
     return hls_result;
 }
@@ -1292,6 +1587,300 @@ void extract_caption_tracks(const json& root, std::vector<CaptionTrack>& out_tra
 }
 
 }  // namespace
+
+bool StoryboardSpec::valid() const {
+    return !url_template.empty()
+        && tile_width > 0
+        && tile_height > 0
+        && cols > 0
+        && rows > 0
+        && tile_count > 0
+        && interval_ms > 0.0;
+}
+
+std::string StoryboardSpec::sheet_url(int sheet_index) const {
+    if (url_template.empty()) {
+        return {};
+    }
+    const int idx = std::max(0, sheet_index);
+    std::string url = url_template;
+    if (url.rfind("//", 0) == 0) {
+        url = "https:" + url;
+    }
+    const std::string idx_str = std::to_string(idx);
+    size_t pos = 0;
+    while ((pos = url.find("$M", pos)) != std::string::npos) {
+        url.replace(pos, 2, idx_str);
+        pos += idx_str.size();
+    }
+    if (!sigh.empty() && url.find("sigh=") == std::string::npos) {
+        url += (url.find('?') == std::string::npos) ? "?sigh=" : "&sigh=";
+        url += sigh;
+    }
+    return url;
+}
+
+std::optional<StoryboardSpec> parse_storyboard_spec(const std::string& spec) {
+    if (spec.empty()) {
+        return std::nullopt;
+    }
+
+    std::vector<std::string> parts;
+    std::stringstream ss(spec);
+    std::string part;
+    while (std::getline(ss, part, '|')) {
+        parts.push_back(part);
+    }
+    if (parts.size() < 2 || parts[0].empty()) {
+        return std::nullopt;
+    }
+
+    const std::string& base_url = parts[0];
+    struct CandidateLevel {
+        int level = -1;
+        StoryboardSpec spec;
+    };
+    std::vector<CandidateLevel> levels;
+
+    for (size_t i = 1; i < parts.size(); ++i) {
+        std::vector<std::string> fields;
+        std::stringstream ls(parts[i]);
+        std::string field;
+        while (std::getline(ls, field, '#')) {
+            fields.push_back(field);
+        }
+        if (fields.size() < 8) {
+            continue;
+        }
+
+        try {
+            StoryboardSpec candidate;
+            candidate.tile_width = std::stoi(fields[0]);
+            candidate.tile_height = std::stoi(fields[1]);
+            candidate.tile_count = std::stoi(fields[2]);
+            candidate.cols = std::stoi(fields[3]);
+            candidate.rows = std::stoi(fields[4]);
+            candidate.interval_ms = std::stod(fields[5]);
+            const std::string& name_template = fields[6];
+            candidate.sigh = fields[7];
+
+            if (candidate.tile_width <= 0 || candidate.tile_height <= 0
+                || candidate.cols <= 0 || candidate.rows <= 0 || candidate.tile_count <= 0) {
+                continue;
+            }
+
+            const int level_index = static_cast<int>(i - 1);
+            std::string url_tpl = base_url;
+            const std::string level_str = std::to_string(level_index);
+            size_t pos = 0;
+            while ((pos = url_tpl.find("$L", pos)) != std::string::npos) {
+                url_tpl.replace(pos, 2, level_str);
+                pos += level_str.size();
+            }
+            pos = 0;
+            while ((pos = url_tpl.find("$N", pos)) != std::string::npos) {
+                url_tpl.replace(pos, 2, name_template);
+                pos += name_template.size();
+            }
+            candidate.url_template = std::move(url_tpl);
+            levels.push_back(CandidateLevel{level_index, std::move(candidate)});
+        } catch (...) {
+            continue;
+        }
+    }
+
+    if (levels.empty()) {
+        return std::nullopt;
+    }
+
+    // Prefer compact crisp levels L2 (typically 160x90) -> L1 (typically 80x45) -> highest <= 2 -> first.
+    auto find_level = [&](int wanted, bool require_interval) -> std::optional<StoryboardSpec> {
+        for (const auto& entry : levels) {
+            if (entry.level == wanted && (!require_interval || entry.spec.interval_ms > 0.0)) {
+                return entry.spec;
+            }
+        }
+        return std::nullopt;
+    };
+
+    if (auto l2 = find_level(2, true); l2.has_value()) return l2;
+    if (auto l1 = find_level(1, true); l1.has_value()) return l1;
+    for (auto it = levels.rbegin(); it != levels.rend(); ++it) {
+        if (it->spec.interval_ms > 0.0) {
+            return it->spec;
+        }
+    }
+    if (auto l2 = find_level(2, false); l2.has_value()) return l2;
+    if (auto l1 = find_level(1, false); l1.has_value()) return l1;
+    return levels.front().spec;
+}
+
+std::vector<ChapterMarker> parse_chapters_from_description(const std::string& description) {
+    if (description.empty()) {
+        return {};
+    }
+
+    auto parse_timestamp_token = [](const std::string& token, double& out_seconds) -> bool {
+        if (token.empty()) {
+            return false;
+        }
+        int parts[3] = {0, 0, 0};
+        int count = 0;
+        size_t pos = 0;
+        while (pos < token.size() && count < 3) {
+            size_t colon = token.find(':', pos);
+            const std::string piece = (colon == std::string::npos)
+                ? token.substr(pos)
+                : token.substr(pos, colon - pos);
+            if (piece.empty() || piece.size() > 2) {
+                return false;
+            }
+            for (unsigned char ch : piece) {
+                if (!std::isdigit(ch)) {
+                    return false;
+                }
+            }
+            parts[count++] = std::stoi(piece);
+            if (colon == std::string::npos) {
+                pos = token.size();
+                break;
+            }
+            pos = colon + 1;
+        }
+        if (pos < token.size() || count < 2 || count > 3) {
+            return false;
+        }
+        if (count == 2) {
+            if (parts[1] >= 60) return false;
+            out_seconds = static_cast<double>(parts[0] * 60 + parts[1]);
+            return true;
+        }
+        if (parts[1] >= 60 || parts[2] >= 60) return false;
+        out_seconds = static_cast<double>(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+        return true;
+    };
+
+    auto strip_chapter_separators = [](std::string text) -> std::string {
+        auto trim_edges = [&]() {
+            text = trim_copy(std::move(text));
+            while (!text.empty()) {
+                const char c = text.front();
+                if (c == '-' || c == ':' || c == '|' || c == ')' || c == ']' || c == '.') {
+                    text.erase(text.begin());
+                    text = trim_copy(std::move(text));
+                } else if (text.size() >= 3 && (text.compare(0, 3, "\xE2\x80\x93") == 0
+                                                || text.compare(0, 3, "\xE2\x80\x94") == 0
+                                                || text.compare(0, 3, "\xE2\x80\xA2") == 0)) {
+                    text.erase(0, 3);
+                    text = trim_copy(std::move(text));
+                } else {
+                    break;
+                }
+            }
+            while (!text.empty()) {
+                const char c = text.back();
+                if (c == '-' || c == ':' || c == '|' || c == '(' || c == '[') {
+                    text.pop_back();
+                    text = trim_copy(std::move(text));
+                } else if (text.size() >= 3
+                           && (text.compare(text.size() - 3, 3, "\xE2\x80\x93") == 0
+                               || text.compare(text.size() - 3, 3, "\xE2\x80\x94") == 0)) {
+                    text.erase(text.size() - 3);
+                    text = trim_copy(std::move(text));
+                } else {
+                    break;
+                }
+            }
+        };
+        trim_edges();
+        return text;
+    };
+
+    std::vector<ChapterMarker> raw_chapters;
+    std::stringstream ss(description);
+    std::string line;
+    while (std::getline(ss, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const std::string trimmed = trim_copy(line);
+        if (trimmed.empty()) {
+            continue;
+        }
+
+        // Scan line for a valid timestamp token (preferring start-of-line or end-of-line).
+        bool found = false;
+        double ts_seconds = 0.0;
+        size_t ts_start = 0;
+        size_t ts_end = 0;
+
+        for (size_t i = 0; i < trimmed.size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(trimmed[i]))) {
+                continue;
+            }
+            if (i > 0 && (std::isalnum(static_cast<unsigned char>(trimmed[i - 1])) || trimmed[i - 1] == ':')) {
+                continue;
+            }
+            size_t j = i;
+            while (j < trimmed.size() && (std::isdigit(static_cast<unsigned char>(trimmed[j])) || trimmed[j] == ':')) {
+                ++j;
+            }
+            if (j < trimmed.size() && std::isalnum(static_cast<unsigned char>(trimmed[j]))) {
+                i = j;
+                continue;
+            }
+            const std::string candidate = trimmed.substr(i, j - i);
+            if (candidate.find(':') != std::string::npos && parse_timestamp_token(candidate, ts_seconds)) {
+                found = true;
+                ts_start = i;
+                ts_end = j;
+                break;
+            }
+            i = j;
+        }
+
+        if (!found) {
+            continue;
+        }
+
+        // Reject lines where the timestamp sits deep inside prose (neither near start nor near end).
+        const std::string before = strip_chapter_separators(trimmed.substr(0, ts_start));
+        const std::string after = strip_chapter_separators(trimmed.substr(ts_end));
+        std::string title;
+        if (before.empty() && !after.empty()) {
+            title = after;
+        } else if (after.empty() && !before.empty()) {
+            title = before;
+        } else if (before.size() <= 4 && !after.empty()) {
+            // e.g. "1. 0:00 Intro" or "(0:00) Intro"
+            title = after;
+        } else {
+            continue;
+        }
+
+        if (!title.empty()) {
+            raw_chapters.push_back(ChapterMarker{std::move(title), ts_seconds});
+        }
+    }
+
+    if (raw_chapters.size() < 2) {
+        return {};
+    }
+
+    std::stable_sort(raw_chapters.begin(), raw_chapters.end(),
+                     [](const ChapterMarker& a, const ChapterMarker& b) {
+                         return a.start_seconds < b.start_seconds;
+                     });
+
+    std::vector<ChapterMarker> deduped;
+    deduped.reserve(raw_chapters.size());
+    for (auto& ch : raw_chapters) {
+        if (deduped.empty() || ch.start_seconds > deduped.back().start_seconds + 0.5) {
+            deduped.push_back(std::move(ch));
+        }
+    }
+    return deduped.size() >= 2 ? deduped : std::vector<ChapterMarker>{};
+}
 
 int preferred_height_for_quality(PlaybackQualityMode mode) {
     switch (mode) {
@@ -1356,7 +1945,8 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve(
             const uint64_t epoch = settings_quality_epoch.load(std::memory_order_acquire);
             cache_key = *vid + "#" + std::to_string(static_cast<int>(active_mode))
                 + "#" + std::to_string(h) + "#" + settings.language
-                + "#" + std::to_string(epoch);
+                + "#" + std::to_string(epoch)
+                + "#audio=" + audio_track_override_.value_or("");
             if (auto hit = get_cached_resolved_playback(cache_key)) {
                 logf("youtube: resolved cache hit key=%s quality=%s",
                      cache_key.c_str(),
@@ -1397,14 +1987,16 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
     const AppSettings settings = SettingsStore::instance().settings();
     const LocaleProfile locale = locale_profile_for_setting(settings.language);
     const int preferred_height = preferred_height_for_quality(quality_override_.value_or(settings.playback_quality));
-    const bool prefer_progressive_first = preferred_height <= 360;
-    const bool allow_adaptive = preferred_height >= 720;
+    const std::string preferred_audio_track = audio_track_override_.value_or("");
+    const bool prefer_progressive_first = preferred_height <= 360 && preferred_audio_track.empty();
+    const bool allow_adaptive = preferred_height >= 720 || !preferred_audio_track.empty();
     const bool use_parallel = (client_ == &owned_client_);
     const std::atomic_bool* parent_cancel = http_cancel;
-    logf("youtube: quality mode=%d preferred_height=%d lang=%s",
+    logf("youtube: quality mode=%d preferred_height=%d lang=%s audio_override=%s",
          static_cast<int>(quality_override_.value_or(settings.playback_quality)),
          preferred_height,
-         locale.hl);
+         locale.hl,
+         preferred_audio_track.c_str());
 
     // Parallelize HD startup:
     // - If visitorData is cached (30 min TTL), fire VISIONOS /player + HLS in parallel with ANDROID /player.
@@ -1428,12 +2020,13 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
             const std::string vd = cached_visitor;
             vision_future = std::async(
                 std::launch::async,
-                [vid, vd, locale, preferred_height, parent_cancel]() -> AsyncVisionResult {
+                [vid, vd, locale, preferred_height, preferred_audio_track, parent_cancel]() -> AsyncVisionResult {
                     HttpCancelScope cancel_scope(parent_cancel);
+                    ThreadHttpClientGuard http_guard;
                     HttpsHttpClient async_client;
                     AsyncVisionResult out;
                     out.playback = resolve_visionos_hls_playback(
-                        &async_client, vid, vd, locale, preferred_height, out.error, &out.captions);
+                        &async_client, vid, vd, locale, preferred_height, out.error, &out.captions, preferred_audio_track);
                     return out;
                 });
         } else {
@@ -1441,6 +2034,7 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
                 std::launch::async,
                 [locale, parent_cancel]() -> AsyncVisitorResult {
                     HttpCancelScope cancel_scope(parent_cancel);
+                    ThreadHttpClientGuard http_guard;
                     HttpsHttpClient async_client;
                     AsyncVisitorResult out;
                     out.visitor_data = fetch_web_visitor_data(&async_client, locale, out.error);
@@ -1476,10 +2070,31 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
                 caption_tracks_ = std::move(consumed_vision->captions);
             }
             error_message.clear();
-            logf("youtube: fast-returned parallel visionOS stream after ANDROID miss video=%s",
-                 video_id->c_str());
+            logf("youtube: fast-returned parallel visionOS stream after ANDROID miss video=%s live=%d",
+                 video_id->c_str(), result.is_live ? 1 : 0);
             return result;
         }
+    }
+
+    // If ANDROID missed on a real network client (e.g. stale HTTP/2 connection after rapid
+    // audio switches), reset the thread handle and retry once before falling back.
+    if (!root.has_value() && use_parallel
+        && (parent_cancel == nullptr || !parent_cancel->load(std::memory_order_acquire))) {
+        cleanup_thread_http_client();
+        invalidate_cached_visitor_data();
+        root = fetch_player_response(
+            client_,
+            *video_id,
+            {
+                {"clientName", "ANDROID"},
+                {"clientVersion", kAndroidClientVersion},
+                {"androidSdkVersion", 34},
+                {"hl", locale.hl},
+                {"gl", locale.gl},
+            },
+            android_player_headers(),
+            error_message,
+            &playability_status);
     }
 
     // Fallback 1: If rejected as LOGIN_REQUIRED / age-restricted and user has
@@ -1543,6 +2158,10 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
 
     extract_caption_tracks(*root, caption_tracks_);
     const json streaming = root->value("streamingData", json::object());
+    const bool player_is_live = is_live_player_response(*root);
+    const auto player_chapters = extract_chapters_from_player(*root);
+    const auto player_storyboard = extract_storyboard_from_player(*root);
+    auto combined_audio_tracks = collect_adaptive_audio_tracks(streaming.value("adaptiveFormats", json::array()));
     std::vector<int> combined_available_heights;
     collect_progressive_heights(streaming.value("formats", json::array()), combined_available_heights);
     collect_adaptive_video_heights(streaming.value("adaptiveFormats", json::array()), combined_available_heights);
@@ -1552,6 +2171,18 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
             add_available_height(combined_available_heights, playback.selected_height);
         }
         playback.available_heights = combined_available_heights;
+
+        merge_audio_track_options(playback.available_audio_tracks, combined_audio_tracks);
+
+        if (player_is_live) {
+            playback.is_live = true;
+        }
+        if (playback.chapters.empty() && !player_chapters.empty()) {
+            playback.chapters = player_chapters;
+        }
+        if (!playback.storyboard.has_value() && player_storyboard.has_value()) {
+            playback.storyboard = player_storyboard;
+        }
     };
 
     report_status(on_status, "RESOLVING YOUTUBE STREAM", "SELECTING PLAYABLE FORMAT");
@@ -1574,7 +2205,8 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
                 preferred_height,
                 locale.hl,
                 &adaptive_height,
-                player_user_agent);
+                player_user_agent,
+                preferred_audio_track);
 
         // visitorData unlocks the Apple Vision Pro (visionOS) player response,
         // which yields full-length 720p/1080p/1440p/4K streams without a PO token.
@@ -1601,7 +2233,8 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
                 if (!visitor_data.empty()) {
                     store_cached_visitor_data(visitor_data);
                     vision_playback = resolve_visionos_hls_playback(
-                        client_, *video_id, visitor_data, locale, preferred_height, vision_error, &caption_tracks_);
+                        client_, *video_id, visitor_data, locale, preferred_height, vision_error,
+                        &caption_tracks_, preferred_audio_track);
                 }
             }
         } else {
@@ -1617,12 +2250,14 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
             }
             if (!visitor_data.empty()) {
                 vision_playback = resolve_visionos_hls_playback(
-                    client_, *video_id, visitor_data, locale, preferred_height, vision_error, &caption_tracks_);
+                    client_, *video_id, visitor_data, locale, preferred_height, vision_error,
+                    &caption_tracks_, preferred_audio_track);
             }
         }
 
         if (vision_playback.has_value()) {
             merge_available_heights(combined_available_heights, vision_playback->available_heights);
+            merge_audio_track_options(combined_audio_tracks, vision_playback->available_audio_tracks);
             // If user requested >1080p (1440p/2160p) and visionOS maxed out below target
             // while ANDROID/player adaptiveFormats provides a higher resolution (e.g. 1440p/4K VP9/AV1),
             // serve the requested resolution and keep visionOS HLS as the rock-solid fallback!
@@ -1638,6 +2273,7 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
                 result.fallback_quality_label = vision_playback->quality_label;
                 result.fallback_external_audio_url = vision_playback->external_audio_url;
                 result.fallback_user_agent = vision_playback->user_agent;
+                result.is_live = result.is_live || vision_playback->is_live;
                 finalize_heights(result);
                 logf("youtube: upgrading >1080p from visionOS %dp to adaptive %dp (%s) with HLS fallback video=%s",
                      vision_playback->selected_height,
@@ -1708,7 +2344,8 @@ std::optional<ResolvedPlayback> YouTubeResolver::resolve_internal(
                     preferred_height,
                     locale.hl,
                     &vr_height,
-                    kAndroidVrUserAgent);
+                    kAndroidVrUserAgent,
+                    preferred_audio_track);
                 if (ump_playback.has_value()) {
                     enable_ump(*ump_playback, vr_height);
                     if (progressive_playback.has_value()) {

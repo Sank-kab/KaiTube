@@ -18,6 +18,11 @@ TR_CALL_RE = re.compile(
     r'newpipe::tr\s*\(\s*((?:"(?:[^"\\]|\\.)*"\s*)+)(?:,|\))'
 )
 STR_LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+FORBIDDEN_TOFU_CHARS = set('▶◀●✓✔✕★↑↓→←•—–−…·')
+
+
+def find_tofu_chars(text):
+    return sorted({ch for ch in text if ch in FORBIDDEN_TOFU_CHARS})
 
 
 def flatten(value, prefix=''):
@@ -84,6 +89,10 @@ def main():
                 errors.append(
                     f'{locale}/strings.json placeholder mismatch for {key}: {fields(value)} != {fields(base[key])}'
                 )
+            elif find_tofu_chars(value):
+                errors.append(
+                    f'{locale}/strings.json contains tofu-prone symbol(s) {find_tofu_chars(value)} in {key}'
+                )
 
         added = json.loads((root / f'resources/i18n/{locale}/extra.json').read_text(encoding='utf-8'))
         missing_ex = sorted(extra.keys() - added.keys())
@@ -95,6 +104,10 @@ def main():
         for key, value in added.items():
             if not isinstance(value, str) or not value:
                 errors.append(f'{locale}/extra.json empty/non-string value for {key!r}')
+            elif find_tofu_chars(value):
+                errors.append(
+                    f'{locale}/extra.json contains tofu-prone symbol(s) {find_tofu_chars(value)} in {key!r}'
+                )
 
     for file in sorted((root / 'resources/xml').rglob('*.xml')):
         xml_text = file.read_text(encoding='utf-8')
@@ -102,6 +115,10 @@ def main():
             ET.fromstring(xml_text.replace('brls:', 'brls_'))
         except ET.ParseError as exc:
             errors.append(f'{file.relative_to(root).as_posix()}: invalid XML: {exc}')
+        if find_tofu_chars(xml_text):
+            errors.append(
+                f'{file.relative_to(root).as_posix()}: contains tofu-prone symbol(s) {find_tofu_chars(xml_text)}'
+            )
         for key in re.findall(r'@i18n/([^"\s]+)', xml_text):
             if key not in base:
                 errors.append(f'{file.relative_to(root).as_posix()}: missing @i18n key {key!r}')

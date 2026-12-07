@@ -29,7 +29,7 @@
     "none": "None",
     "refresh": "Refresh",
     "service_init_failed": "Service init failed: {}",
-    "count_with_title": "{} • {} items"
+    "count_with_title": "{} | {} items"
   },
   "home": {
     "category_action": "Category",
@@ -43,7 +43,7 @@
     "ime_subtitle": "Video or channel",
     "prompt": "Press X to search",
     "no_results": "No results for \"{}\"",
-    "results_count": "\"{}\" • {} items"
+    "results_count": "\"{}\" | {} items"
   },
   "subscriptions": {
     "session_action": "Session",
@@ -53,7 +53,7 @@
     "feed_load_failed_body": "A session is saved, but YouTube did not return the feed.\nPress R to sign in again with YouTube TV (QR / code) or re-import an auth file.",
     "current_source": "Current source:\n{}",
     "session_prefix": "Session: {}",
-    "controls": "A Play • Y Info • X Refresh • RB Session",
+    "controls": "A Play | Y Info | X Refresh | RB Session",
     "signed_out_title": "Login session required",
     "signed_out_body": "Press RB to open session management, then import an auth file or paste cookies directly.\n\nDefault import path:\n{}\n\nSupported formats:\nCookie header\nJSON {{\"cookie_header\":\"...\"}}\nNetscape cookies.txt",
     "session_dialog": {
@@ -80,7 +80,7 @@
     "history": "History",
     "favorites_empty": "RB clears this section, and LB switches to history.\nNo favorites have been saved yet.",
     "history_empty": "Videos you play will appear here.\nLB switches to favorites, and RB clears this section.",
-    "controls": "A Play • Y Details • X Refresh • LB Switch Section • RB Clear",
+    "controls": "A Play | Y Details | X Refresh | LB Switch Section | RB Clear",
     "clear_failed": "Failed to clear library",
     "favorites_cleared": "Cleared favorites",
     "history_cleared": "Cleared history"
@@ -195,11 +195,11 @@
     "default_title": "Video details",
     "no_description": "No description available yet.",
     "status_play": "A Play",
-    "status_channel": " • X Channel",
-    "status_related": " • Y Related",
-    "status_more": " • LB More",
-    "status_comments": " • LB Comments",
-    "status_favorite": " • RB Favorite",
+    "status_channel": " | X Channel",
+    "status_related": " | Y Related",
+    "status_more": " | LB More",
+    "status_comments": " | LB Comments",
+    "status_favorite": " | RB Favorite",
     "playback_url_failed": "Could not build playback URL",
     "channel_load_failed": "Unable to load channel videos",
     "related_load_failed": "Unable to load related videos",
@@ -213,7 +213,7 @@
     "favorite_removed": "Removed from favorites"
   },
   "feed": {
-    "subtitle": "A Play • Y Details • B Back"
+    "subtitle": "A Play | Y Details | B Back"
   },
   "comments": {
     "title": "Comments",
@@ -230,7 +230,7 @@
       "playing": "PLAYING",
       "volume": "VOL"
     },
-    "osd_controls": "A Pause • B Back • X Options • Y Timeline • L/R 10s",
+    "osd_controls": "A Pause | B Back | X Options | Y Timeline | L/R 10s",
     "osd": {
       "auto": "OSD AUTO",
       "locked": "OSD LOCKED",
