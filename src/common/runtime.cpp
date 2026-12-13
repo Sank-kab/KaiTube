@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "newpipe/runtime.hpp"
 #include "newpipe/http_client.hpp"
 

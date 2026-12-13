@@ -4,6 +4,16 @@
 
 Native YouTube client for **Nintendo Switch 2**, by **Sank-kab**. Based on [switch-newpipe](https://github.com/mirusu400/switch-newpipe) and built on the official Switch 2 `[ounce]` SDK (`libounce`, `OunceVK`, `libkaihen`, `devkitA64 r30` / GCC 16.1).
 
+## Download & Install
+
+Download the latest **`KaiTube-*.nro`** (and optional `SHA256SUMS`) from the **[GitHub Releases page](https://github.com/Sank-kab/KaiTube/releases/latest)**.
+
+1. Copy the `.nro` file to `/switch/` on your Nintendo Switch 2 microSD card.
+2. Launch KaiTube via **Title Override** (hold `R` while opening a game) for full memory and socket availability.
+3. Future updates can be downloaded and installed directly inside the app via **Settings → Advanced → App updates**.
+
+Existing settings and session paths are preserved across updates.
+
 ## Status
 
 Version **1.1.0**, statically linked against `libounce 20261127-1`, `ouncevk 20261123.1-1`, `libkaihen 20261201.1-1`, `FFmpeg 7.1.6` (with `libdav1d 1.5.0`), and `libwebp 1.0.2` (with dead `libmpv` completely removed). Static linking (`-DOUNCE_SHARED=OFF`) is kept as the default so `KaiTube-1.1.0.nro` runs safely across kaiHEN versions without `/kaihen/lib` shared-library ABI mismatch errors (`2346-0200`). Exact binary checksum, secret-hygiene scan, and static inspection details are documented in [BINARY-AUDIT.md](BINARY-AUDIT.md).
@@ -66,4 +76,4 @@ Include the app/SDK/KaiHEN versions, reproduction steps, and a sanitized log fro
 
 ## License and attribution
 
-See [LICENSE.MD](LICENSE.MD), [THIRD_PARTY.md](THIRD_PARTY.md), and dependency license files in `vendor/`. Preserve their notices. Nintendo/Morisawa font files, demo Pokémon images, and external SDK archives are excluded from this repository. Nintendo system fonts are accessed through the console at runtime by Borealis. This is an unofficial project, unaffiliated with Nintendo or Google.
+See [LICENSE](LICENSE), [THIRD_PARTY.md](THIRD_PARTY.md), and dependency license files in `vendor/`. Preserve their notices. Nintendo/Morisawa font files, demo Pokémon images, and external SDK archives are excluded from this repository. Nintendo system fonts are accessed through the console at runtime by Borealis. This is an unofficial project, unaffiliated with Nintendo or Google.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "newpipe/log.hpp"
 #include "newpipe/log_paths.h"
 

@@ -13,7 +13,7 @@ set(LIBROMFS_PREBUILT_GENERATOR
 include(${BOREALIS_LIBRARY}/cmake/commonOption.cmake)
 include(${BOREALIS_LIBRARY}/cmake/toolchain.cmake)
 
-project(switch_newpipe
+project(kaitube
     VERSION 1.1.0
     LANGUAGES C CXX
 )
@@ -55,6 +55,8 @@ target_compile_definitions(borealis PUBLIC BRLS_I18N_PREFIX="strings/")
 
 set(BUILD_SHARED_LIBS OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
+set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(PLUTOVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_compile_definitions(PLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD)
 add_subdirectory(${LUNASVG_DIR} EXCLUDE_FROM_ALL)
 

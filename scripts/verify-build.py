@@ -41,7 +41,12 @@ for pkg, min_ver in cfg["packages"].items():
 print("Installed [ounce] SDK packages checked:", ", ".join(f"{k}={v}" for k, v in installed.items()))
 
 # Check the actual produced NRO's embedded hbmenu presentation.
-nro = Path("cmake-build-switch2/switch_newpipe.nro").read_bytes()
+cmake_txt = Path("CMakeLists.txt").read_text(encoding="utf-8")
+ver_match = re.search(r'^set\(KAITUBE_RELEASE\s+"([^"]+)"\)', cmake_txt, re.M)
+assert ver_match, "Could not read KAITUBE_RELEASE from CMakeLists.txt"
+expected_ver = ver_match.group(1)
+
+nro = Path("cmake-build-switch2/kaitube.nro").read_bytes()
 assert nro[0x10:0x14] == b"NRO0", "Invalid NRO header"
 asset = struct.unpack_from("<I", nro, 0x18)[0]
 assert nro[asset : asset + 4] == b"ASET", "Missing NRO assets"
@@ -59,8 +64,8 @@ def cstr(data: bytes) -> str:
 
 assert cstr(nacp[:512]) == "KaiTube", "Unexpected hbmenu title"
 assert cstr(nacp[512:768]) == "Sank-kab", "Unexpected hbmenu author"
-assert cstr(nacp[0x3060:0x3070]) == "1.1.0", f"Unexpected hbmenu version: {cstr(nacp[0x3060:0x3070])!r}"
-print("NRO presentation checked: KaiTube / Sank-kab / 1.1.0 and matching icon.")
+assert cstr(nacp[0x3060:0x3070]) == expected_ver, f"Unexpected hbmenu version: {cstr(nacp[0x3060:0x3070])!r} != {expected_ver!r}"
+print(f"NRO presentation checked: KaiTube / Sank-kab / {expected_ver} and matching icon.")
 
 # Ensure zero hardcoded Google/YouTube OAuth client secrets or client IDs in the NRO.
 for pattern_label, pattern in (

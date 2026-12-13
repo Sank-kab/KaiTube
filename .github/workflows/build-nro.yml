@@ -3,8 +3,22 @@ name: Build Switch 2 NRO
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 'SHA256SUMS'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - 'docs/**'
+      - 'SHA256SUMS'
   workflow_dispatch:
+
+concurrency:
+  group: build-nro-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -15,6 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read release version from CMakeLists.txt
+        id: version
+        run: |
+          ver=$(sed -n 's/^set(KAITUBE_RELEASE "\([^"]*\)").*/\1/p' CMakeLists.txt | head -n1)
+          test -n "$ver"
+          echo "release=$ver" >> "$GITHUB_OUTPUT"
+          echo "Detected KaiTube version: $ver"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -23,21 +45,21 @@ jobs:
         with:
           context: .
           file: scripts/Dockerfile.native
-          tags: kaitube-native-sdk:1.1.0
+          tags: kaitube-native-sdk:ci
           load: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Build and verify KaiTube-1.1.0.nro
+      - name: Build and verify KaiTube-${{ steps.version.outputs.release }}.nro
         run: |
           docker run --rm -v "${{ github.workspace }}:/work" -w /work \
-            kaitube-native-sdk:1.1.0 bash scripts/build-app.sh
+            kaitube-native-sdk:ci bash scripts/build-app.sh
 
       - name: Upload NRO and SHA256SUMS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: KaiTube-1.1.0-nro
+          name: KaiTube-${{ steps.version.outputs.release }}-nro
           path: |
-            output/KaiTube-1.1.0.nro
+            output/KaiTube-${{ steps.version.outputs.release }}.nro
             output/SHA256SUMS
           if-no-files-found: error

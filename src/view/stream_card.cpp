@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "view/stream_card.hpp"
 #include "view/tab_focus.hpp"
 

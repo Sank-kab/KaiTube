@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "activity/comment_feed_activity.hpp"
 #include "activity/stream_detail_activity.hpp"
 

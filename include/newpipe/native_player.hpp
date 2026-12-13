@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "newpipe/captions.hpp"
 #include "newpipe/models.hpp"

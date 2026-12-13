@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "newpipe/tv_oauth.hpp"
 #include "newpipe/auth_store.hpp"
 #include "newpipe/log.hpp"

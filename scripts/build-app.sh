@@ -42,18 +42,21 @@ cmake -S . -B cmake-build-switch2 \
     -DCMAKE_BUILD_TYPE=Release -DPLATFORM_SWITCH=ON \
     -DUSE_DEKO3D=OFF -DUSE_SDL2=ON -DUSE_GLFW=OFF -DUSE_GLES2=ON -DUSE_EGL=ON \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build cmake-build-switch2 -j"$(nproc)" --target switch_newpipe.nro
+cmake --build cmake-build-switch2 -j"$(nproc)" --target kaitube.nro
 
 # Verify the app was compiled for Switch 2 and statically linked libounce + FFmpeg (no libnx, no mpv).
 python3 scripts/verify-build.py
 
+KAITUBE_VER="$(sed -n 's/^set(KAITUBE_RELEASE "\([^"]*\)").*/\1/p' CMakeLists.txt | head -n1)"
+test -n "$KAITUBE_VER"
+
 mkdir -p output
-cp cmake-build-switch2/switch_newpipe.nro output/KaiTube-1.1.0.nro
+cp cmake-build-switch2/kaitube.nro "output/KaiTube-${KAITUBE_VER}.nro"
 cp cmake-build-switch2/kaitube-native.map output/
-cp cmake-build-switch2/switch_newpipe.elf output/KaiTube-Native.elf
+cp cmake-build-switch2/kaitube.elf output/KaiTube-Native.elf
 {
     echo "ounce-devkit pacman"
     dkp-pacman -Q devkitA64 libounce ouncevk libkaihen
     echo "ffmpeg $(/opt/devkitpro/portlibs/switch2/bin/aarch64-none-elf-pkg-config --modversion libavformat)"
 } > output/ounce-devkit-version.txt
-(cd output && sha256sum KaiTube-1.1.0.nro) | tee output/SHA256SUMS
+(cd output && sha256sum "KaiTube-${KAITUBE_VER}.nro") | tee output/SHA256SUMS

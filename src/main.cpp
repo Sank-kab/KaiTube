@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "newpipe/ui_text.hpp"
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
 #error "KaiTube Native requires Switch 2 SDK. Use build-native.sh."

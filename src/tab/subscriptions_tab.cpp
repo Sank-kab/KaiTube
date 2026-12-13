@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "newpipe/ui_text.hpp"
 #include "tab/subscriptions_tab.hpp"
 #include "activity/google_login.hpp"

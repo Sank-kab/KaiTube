@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "newpipe/ui_text.hpp"
 #include "newpipe/settings_store.hpp"
 
